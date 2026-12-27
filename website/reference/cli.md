@@ -247,7 +247,7 @@ recovery. Missing document text cannot be reconstructed from HNSW vectors.
 ## `mempalace ui`
 
 Open the memory page in your browser: browse wings and rooms, search, read,
-edit, move and delete memories.
+edit, move and delete memories, and look through the knowledge graph.
 
 ```bash
 mempalace ui                # open the page, starting a local server if none runs
@@ -265,6 +265,9 @@ Otherwise it starts one on this machine only and stops it on Ctrl-C.
   directory) with the exact text, ids and dates, until you restore them or
   empty the trash. A restored memory comes back without its earlier versions.
   Deletes made by agents or the CLI do not use the trash.
+- **Knowledge graph** shows every recorded fact in date order. Look up a person,
+  project or thing to see what it is connected to, now and in the past. This
+  view is look-only.
 - **Mined files** are not touched. Mining a file again can bring back text you
   changed or deleted here.
 - **Sign-in** uses a one-time code that expires after a minute. The page works

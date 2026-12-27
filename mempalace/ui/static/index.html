@@ -13,6 +13,7 @@
   <form id="search-form" role="search">
     <input id="search" type="search" maxlength="250" placeholder="Search your memories" aria-label="Search your memories" autocomplete="off">
   </form>
+  <button id="graph-button" type="button">Knowledge graph</button>
   <button id="trash-button" type="button">Trash</button>
 </header>
 <p id="banner" role="status" hidden></p>
@@ -23,6 +24,9 @@
       <h2 id="list-title">Memories</h2>
       <span id="list-count"></span>
     </div>
+    <form id="entity-form" hidden>
+      <input id="entity" type="search" maxlength="128" placeholder="Look up a person, project or thing" aria-label="Look up a person, project or thing" autocomplete="off">
+    </form>
     <div id="bulk" hidden>
       <span id="bulk-count"></span>
       <button type="button" id="bulk-move">Move</button>

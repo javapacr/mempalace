@@ -9,7 +9,7 @@ const TOKEN_KEY = "mempalace-token";
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  view: "home", // home | browse | search | trash
+  view: "home", // home | browse | search | trash | graph
   wing: null,
   room: null,
   query: "",
@@ -273,10 +273,13 @@ async function loadList() {
   const ticket = ++listTicket;
   state.selected.clear();
   drawBulk();
+  $("entity-form").hidden = state.view !== "graph";
+  $("prev").textContent = state.view === "graph" ? "Previous" : "Newer";
+  $("next").textContent = state.view === "graph" ? "Next" : "Older";
   $("pager").hidden = true;
   $("list-count").textContent = "";
   $("list").replaceChildren(el("p", { class: "empty", textContent: "Loading…" }));
-  const show = { browse: loadBrowse, search: loadSearch, trash: loadTrash, home: loadHome }[state.view];
+  const show = { browse: loadBrowse, search: loadSearch, trash: loadTrash, graph: loadGraph, home: loadHome }[state.view];
   try {
     const draw = await show();
     if (ticket === listTicket) draw();
@@ -327,13 +330,22 @@ async function loadBrowse() {
       }))
       .filter((d) => !seen.has(d.id) && seen.add(d.id));
     drawRows(rows, "Nothing here.", true);
-    const last = state.offset + result.count;
-    $("pager").hidden = result.total <= PAGE_SIZE;
-    $("page").textContent = `${(state.offset + 1).toLocaleString()}–${last.toLocaleString()}`;
-    $("prev").disabled = state.offset === 0;
-    $("next").disabled = last >= result.total;
+    drawPager(result);
   };
 }
+
+function drawPager({ count, total }) {
+  const last = state.offset + count;
+  $("pager").hidden = total <= PAGE_SIZE;
+  $("page").textContent = `${(state.offset + 1).toLocaleString()}–${last.toLocaleString()}`;
+  $("prev").disabled = state.offset === 0;
+  $("next").disabled = last >= total;
+}
+
+const turnPage = (step) =>
+  state.view === "graph"
+    ? openGraph(Math.max(0, state.offset + step))
+    : browse(state.wing, state.room, Math.max(0, state.offset + step));
 
 async function loadSearch() {
   const args = { query: state.query, limit: SEARCH_LIMIT };
@@ -370,7 +382,7 @@ async function loadSearch() {
 
 async function search(query, everywhere = false) {
   if (!(await mayLeave())) return;
-  if (everywhere || state.view === "trash") Object.assign(state, { wing: null, room: null });
+  if (everywhere || state.view === "trash" || state.view === "graph") Object.assign(state, { wing: null, room: null });
   Object.assign(state, { view: "search", query, offset: 0 });
   closeDetail();
   drawTree();
@@ -784,6 +796,159 @@ async function purge(body, title) {
   await loadList();
 }
 
+// --- knowledge graph (look only) --------------------------------------------
+
+const MAP_LIMIT = 14;
+
+async function openGraph(offset = 0) {
+  if (!(await mayLeave())) return;
+  Object.assign(state, { view: "graph", wing: null, room: null, offset });
+  $("search").value = "";
+  closeDetail();
+  drawTree();
+  await loadList();
+}
+
+/** "since …", "until …" or both, from whichever dates a fact has. */
+function factDates(fact) {
+  const from = fact.valid_from ? `since ${fact.valid_from}` : "";
+  const to = fact.valid_to ? `until ${fact.valid_to}` : "";
+  return [from, to].filter(Boolean).join(", ");
+}
+
+const relation = (predicate) => predicate.replaceAll("_", " ");
+
+async function loadGraph() {
+  $("list-title").textContent = "Knowledge graph";
+  const result = await tool("kg_timeline", { limit: PAGE_SIZE, offset: state.offset });
+  return () => {
+    $("list-count").textContent = plural(result.total, "fact");
+    const rows = result.timeline.map((fact) =>
+      el(
+        "div",
+        { class: "item" },
+        el(
+          "button",
+          { type: "button", onclick: guarded(() => openEntity(fact.subject)) },
+          el("span", {
+            class: "preview",
+            textContent: `${fact.subject} ${relation(fact.predicate)} ${fact.object}`,
+          }),
+          el("span", { class: "where", textContent: factDates(fact) || "no dates" }),
+        ),
+      ),
+    );
+    if (!rows.length) {
+      rows.push(el("p", { class: "empty", textContent: "No facts have been recorded in this palace yet." }));
+    }
+    if (result.notice) rows.unshift(el("p", { class: "empty", textContent: result.notice }));
+    $("list").replaceChildren(...rows);
+    drawPager(result);
+  };
+}
+
+async function openEntity(name) {
+  const ticket = ++detailTicket;
+  const result = await tool("kg_query", { entity: name });
+  if (ticket !== detailTicket || state.view !== "graph") return;
+  document.body.classList.add("reading");
+  const entityLink = (label) =>
+    el("button", { type: "button", class: "link", textContent: label, onclick: guarded(() => openEntity(label)) });
+  const parts = [el("h2", { textContent: result.entity }), el("div", { class: "actions" }, backButton())];
+  if (!result.count) {
+    const others = result.candidates || [];
+    parts.push(
+      el("p", { textContent: others.length ? "No facts under that exact name. Did you mean:" : "No facts about this name." }),
+      el("ul", { class: "facts" }, ...others.map((other) => el("li", {}, entityLink(other.name)))),
+    );
+  } else {
+    parts.push(drawMap(result.entity, result.active_facts));
+  }
+  for (const [title, facts] of [
+    ["True now", result.active_facts],
+    ["No longer true", result.historical_facts],
+    ["Not true yet", result.future_facts],
+  ]) {
+    if (!facts.length) continue;
+    parts.push(
+      el("h2", { textContent: title }),
+      el(
+        "ul",
+        { class: "facts" },
+        ...facts.map((fact) => {
+          const outgoing = fact.direction === "outgoing";
+          const detail = [factDates(fact), fact.source_file && `from ${fact.source_file}`].filter(Boolean);
+          return el(
+            "li",
+            {},
+            outgoing ? fact.subject : entityLink(fact.subject),
+            ` ${relation(fact.predicate)} `,
+            outgoing ? entityLink(fact.object) : fact.object,
+            detail.length ? el("span", { class: "where", textContent: detail.join(" · ") }) : null,
+          );
+        }),
+      ),
+    );
+  }
+  $("detail").replaceChildren(...parts.filter(Boolean));
+  $("detail").scrollTop = 0;
+  $("detail").focus();
+}
+
+function svg(tag, attributes, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+/** The entity in the middle, and what it is connected to now around it. */
+function drawMap(name, facts) {
+  const neighbours = new Map();
+  for (const fact of facts) {
+    const other = fact.direction === "outgoing" ? fact.object : fact.subject;
+    if (other === name) continue;
+    neighbours.set(other, [...(neighbours.get(other) || []), relation(fact.predicate)]);
+  }
+  if (!neighbours.size) return null;
+  const shown = [...neighbours].slice(0, MAP_LIMIT);
+  const short = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+  const [cx, cy] = [340, 200];
+  const lines = [];
+  const nodes = [];
+  shown.forEach(([other, relations], i) => {
+    const angle = (2 * Math.PI * i) / shown.length - Math.PI / 2;
+    const [x, y] = [cx + 250 * Math.cos(angle), cy + 145 * Math.sin(angle)];
+    lines.push(svg("line", { x1: cx, y1: cy, x2: x, y2: y }));
+    const node = svg(
+      "g",
+      { role: "button", tabindex: "0", "aria-label": `Open ${other}` },
+      svg("title", {}, `${other}: ${relations.join(", ")}`),
+      svg("circle", { cx: x, cy: y, r: 8 }),
+      svg("text", { x, y: y + 24 }, short(other, 18)),
+      svg("text", { x, y: y + 38, class: "relation" }, short(relations.join(", "), 24)),
+    );
+    const go = guarded(() => openEntity(other));
+    node.addEventListener("click", go);
+    node.addEventListener("keydown", (event) => event.key === "Enter" && go());
+    nodes.push(node);
+  });
+  const map = svg(
+    "svg",
+    { class: "map", viewBox: "0 0 680 400", "aria-label": `What ${name} is connected to` },
+    ...lines,
+    svg("g", { class: "centre" }, svg("circle", { cx, cy, r: 12 }), svg("text", { x: cx, y: cy + 30 }, short(name, 24))),
+    ...nodes,
+  );
+  if (neighbours.size === shown.length) return map;
+  return el(
+    "div",
+    {},
+    map,
+    el("p", { class: "note", textContent: `Showing ${shown.length} of ${neighbours.size} connections. All of them are listed below.` }),
+  );
+}
+
 // --- start ------------------------------------------------------------------
 
 $("search-form").addEventListener(
@@ -795,8 +960,17 @@ $("search-form").addEventListener(
   }),
 );
 $("trash-button").addEventListener("click", guarded(openTrash));
-$("prev").addEventListener("click", guarded(() => browse(state.wing, state.room, Math.max(0, state.offset - PAGE_SIZE))));
-$("next").addEventListener("click", guarded(() => browse(state.wing, state.room, state.offset + PAGE_SIZE)));
+$("graph-button").addEventListener("click", guarded(() => openGraph()));
+$("entity-form").addEventListener(
+  "submit",
+  guarded(async (event) => {
+    event.preventDefault();
+    const name = $("entity").value.trim();
+    if (name) await openEntity(name);
+  }),
+);
+$("prev").addEventListener("click", guarded(() => turnPage(-PAGE_SIZE)));
+$("next").addEventListener("click", guarded(() => turnPage(PAGE_SIZE)));
 $("bulk-move").addEventListener("click", guarded(() => moveDrawers([...state.selected])));
 $("bulk-delete").addEventListener("click", guarded(() => deleteDrawers([...state.selected])));
 $("bulk-clear").addEventListener("click", () => {
