@@ -664,6 +664,9 @@ def _delete_record(col, drawer_id: str, record, *, bulk: bool = False):
         details["bulk"] = True
     _wal_log("delete_drawer", details)
 
+    from ..ui.trash import keep_if_requested
+
+    keep_if_requested(_config.palace_path, drawer_id, record)
     col.delete(ids=record["ids"])
     _invalidate_overview_caches()
 

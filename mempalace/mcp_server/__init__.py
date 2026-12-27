@@ -93,6 +93,7 @@ from chromadb.errors import NotFoundError as _ChromaNotFoundError  # noqa: E402
 from .. import (  # noqa: E402
     paths,
     tool_capabilities as _tool_capabilities,
+    ui as _memory_ui,
 )
 from .._env import env_bool, env_float, env_int, env_list, env_str  # noqa: E402
 from .._once import first_time  # noqa: E402

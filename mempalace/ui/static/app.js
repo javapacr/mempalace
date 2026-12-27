@@ -1,0 +1,819 @@
+"use strict";
+
+// Everything from the palace is untrusted text: it only ever reaches the page
+// through textContent or an input's value, never as HTML.
+
+const PAGE_SIZE = 50;
+const SEARCH_LIMIT = 50;
+const TOKEN_KEY = "mempalace-token";
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  view: "home", // home | browse | search | trash
+  wing: null,
+  room: null,
+  query: "",
+  offset: 0,
+  taxonomy: {},
+  selected: new Set(),
+  open: null, // the drawer shown on the right
+  dirty: false,
+  readOnly: false,
+};
+let listTicket = 0;
+let detailTicket = 0;
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+}
+
+// --- talking to the server --------------------------------------------------
+
+class ServerError extends Error {}
+
+async function post(path, body) {
+  const headers = { "Content-Type": "application/json" };
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response;
+  try {
+    response = await fetch(path, { method: "POST", headers, body: JSON.stringify(body) });
+  } catch {
+    throw new ServerError("The MemPalace server is not answering. Is it still running?");
+  }
+  if (response.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    await signIn();
+    return post(path, body);
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* an error page, reported below */
+  }
+  if (!response.ok || data === null) {
+    throw new ServerError((data && data.error) || `The server answered ${response.status}.`);
+  }
+  return data;
+}
+
+const api = (name, body = {}) => post(`/ui/api/${name}`, body);
+
+async function tool(name, args = {}) {
+  const reply = await post("/mcp", {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: `mempalace_${name}`, arguments: args },
+  });
+  if (reply.error) throw new ServerError(reply.error.message);
+  const result = JSON.parse(reply.result.content[0].text);
+  if (result.error) {
+    throw new ServerError([result.error, result.details, result.hint].filter(Boolean).join(" "));
+  }
+  if (result.success === false) throw new ServerError("The server could not do that.");
+  return result;
+}
+
+let signingIn = null;
+function signIn() {
+  signingIn ??= ask({
+    title: "Sign in",
+    text: "Run “mempalace ui” in a terminal to open this page signed in, or paste the server's token here.",
+    fields: [{ name: "token", label: "Token", type: "password" }],
+    confirm: "Sign in",
+    required: true,
+  }).then((values) => {
+    signingIn = null;
+    sessionStorage.setItem(TOKEN_KEY, values.token.trim());
+  });
+  return signingIn;
+}
+
+async function useLaunchCode() {
+  const match = /^#code=([\w-]+)$/.exec(location.hash);
+  if (!match) return;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const { token } = await post("/ui/api/session", { code: match[1] });
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  } catch (error) {
+    // A reload of a used link is fine while the tab is still signed in.
+    if (!sessionStorage.getItem(TOKEN_KEY)) toast(error.message);
+  }
+}
+
+// --- small UI pieces --------------------------------------------------------
+
+let toastTimer;
+function toast(message, action) {
+  clearTimeout(toastTimer);
+  const box = $("toast");
+  box.replaceChildren(el("span", { textContent: message }));
+  if (action) {
+    box.append(
+      el("button", {
+        type: "button",
+        textContent: action.label,
+        onclick: () => {
+          box.replaceChildren();
+          action.run();
+        },
+      }),
+    );
+  }
+  toastTimer = setTimeout(() => box.replaceChildren(), action ? 12000 : 6000);
+}
+
+/** Run a click's work, and show what went wrong rather than losing it. */
+const guarded = (work) => async (...args) => {
+  try {
+    await work(...args);
+  } catch (error) {
+    console.error(error);
+    toast(error.message);
+  }
+};
+
+/** Show a dialog. Resolves to its field values, or null when cancelled. */
+function ask({ title, text, fields = [], confirm, danger = false, required = false }) {
+  const dialog = $("dialog");
+  const form = $("dialog-form");
+  const inputs = fields.map((field) =>
+    el("input", {
+      name: field.name,
+      type: field.type || "text",
+      value: field.value || "",
+      required: true,
+      autocomplete: "off",
+    }),
+  );
+  // `list` is a read-only property, so it has to be set as an attribute.
+  fields.forEach((field, i) => field.list && inputs[i].setAttribute("list", field.list));
+  form.replaceChildren(
+    el("h2", { textContent: title }),
+    el("p", { textContent: text }),
+    ...fields.map((field, i) => el("label", {}, field.label, inputs[i])),
+    el(
+      "div",
+      { class: "actions" },
+      required
+        ? null
+        : el("button", { type: "button", textContent: "Cancel", onclick: () => dialog.close("") }),
+      el("button", {
+        type: "submit",
+        value: "ok",
+        class: danger ? "danger" : "primary",
+        textContent: confirm,
+      }),
+    ),
+  );
+  return new Promise((resolve) => {
+    dialog.returnValue = "";
+    dialog.oncancel = (event) => required && event.preventDefault();
+    dialog.onclose = () => {
+      const ok = dialog.returnValue === "ok";
+      resolve(ok ? Object.fromEntries(inputs.map((i) => [i.name, i.value])) : null);
+    };
+    dialog.showModal();
+  });
+}
+
+async function mayLeave() {
+  if (!state.dirty) return true;
+  const answer = await ask({
+    title: "Discard your changes?",
+    text: "This memory has edits you haven't saved.",
+    confirm: "Discard changes",
+    danger: true,
+  });
+  if (answer) state.dirty = false;
+  return Boolean(answer);
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+  return value && !Number.isNaN(date.getTime())
+    ? date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    : "";
+}
+
+const plural = (n, word) => `${n.toLocaleString()} ${n === 1 ? word : word.replace(/y$/, "ie") + "s"}`;
+
+/** A long memory is stored in pieces; show and edit the whole one. */
+function wholeId(id, metadata) {
+  const meta = metadata || {};
+  return meta.parent_drawer_id || meta.parent_entry_id || id;
+}
+
+// --- wings and rooms --------------------------------------------------------
+
+async function loadTree() {
+  state.taxonomy = (await tool("get_taxonomy")).taxonomy || {};
+  drawTree();
+}
+
+function drawTree() {
+  const row = (label, count, current, className, go) =>
+    el(
+      "button",
+      { type: "button", class: className, "aria-current": String(current), onclick: guarded(go) },
+      el("span", { textContent: label }),
+      count === null ? null : el("span", { class: "count", textContent: count.toLocaleString() }),
+    );
+  const browsing = state.view === "browse";
+  const wings = Object.entries(state.taxonomy).sort(([a], [b]) => a.localeCompare(b));
+  const rows = [
+    row("All memories", null, browsing && !state.wing, "wing", () => browse(null, null)),
+  ];
+  for (const [wing, rooms] of wings) {
+    const total = Object.values(rooms).reduce((sum, n) => sum + n, 0);
+    const here = state.wing === wing;
+    rows.push(row(wing, total, browsing && here && !state.room, "wing", () => browse(wing, null)));
+    if (!here) continue;
+    for (const [room, n] of Object.entries(rooms).sort(([a], [b]) => a.localeCompare(b))) {
+      rows.push(
+        row(room, n, browsing && state.room === room, "room", () => browse(wing, room)),
+      );
+    }
+  }
+  if (wings.length) {
+    rows.push(
+      el("p", { class: "note", textContent: "Counts are stored pieces. A long memory is kept in several." }),
+    );
+  }
+  $("tree").replaceChildren(...rows);
+  const options = (names) => names.map((value) => el("option", { value }));
+  $("wing-names").replaceChildren(...options(wings.map(([wing]) => wing)));
+  const rooms = new Set(wings.flatMap(([, r]) => Object.keys(r)));
+  $("room-names").replaceChildren(...options([...rooms].sort()));
+}
+
+// --- the list ---------------------------------------------------------------
+
+async function browse(wing, room, offset = 0) {
+  if (!(await mayLeave())) return;
+  Object.assign(state, { view: "browse", wing, room, offset });
+  $("search").value = "";
+  closeDetail();
+  drawTree();
+  await loadList();
+}
+
+async function loadList() {
+  const ticket = ++listTicket;
+  state.selected.clear();
+  drawBulk();
+  $("pager").hidden = true;
+  $("list-count").textContent = "";
+  $("list").replaceChildren(el("p", { class: "empty", textContent: "Loading…" }));
+  const show = { browse: loadBrowse, search: loadSearch, trash: loadTrash, home: loadHome }[state.view];
+  try {
+    const draw = await show();
+    if (ticket === listTicket) draw();
+  } catch (error) {
+    if (ticket !== listTicket) return;
+    $("list").replaceChildren(
+      el("p", { class: "empty", textContent: error.message }),
+      el("div", { class: "empty" }, el("button", { type: "button", textContent: "Try again", onclick: loadList })),
+    );
+  }
+}
+
+const loadHome = async () => () => {
+  $("list-title").textContent = "Memories";
+  const empty = !Object.keys(state.taxonomy).length;
+  $("list").replaceChildren(
+    el("p", {
+      class: "empty",
+      textContent: empty
+        ? "This palace has no memories yet."
+        : "Choose a wing on the left, or search for something.",
+    }),
+  );
+};
+
+async function loadBrowse() {
+  const args = { sort: "recent", limit: PAGE_SIZE, offset: state.offset };
+  if (state.wing) args.wing = state.wing;
+  if (state.room) args.room = state.room;
+  $("list-title").textContent = [state.wing || "All memories", state.room].filter(Boolean).join(" / ");
+  const result = await tool("list_drawers", args);
+  return () => {
+    // Deleting the last page's rows can leave the offset past the end.
+    if (!result.drawers.length && state.offset > 0) {
+      state.offset = Math.max(0, state.offset - PAGE_SIZE);
+      loadList();
+      return;
+    }
+    $("list-count").textContent = plural(result.total, "memory");
+    const seen = new Set();
+    const rows = result.drawers
+      .map((d) => ({
+        id: wholeId(d.drawer_id, d.metadata),
+        text: d.content_preview,
+        wing: d.wing,
+        room: d.room,
+        date: (d.metadata || {}).filed_at,
+      }))
+      .filter((d) => !seen.has(d.id) && seen.add(d.id));
+    drawRows(rows, "Nothing here.", true);
+    const last = state.offset + result.count;
+    $("pager").hidden = result.total <= PAGE_SIZE;
+    $("page").textContent = `${(state.offset + 1).toLocaleString()}–${last.toLocaleString()}`;
+    $("prev").disabled = state.offset === 0;
+    $("next").disabled = last >= result.total;
+  };
+}
+
+async function loadSearch() {
+  const args = { query: state.query, limit: SEARCH_LIMIT };
+  if (state.wing) args.wing = state.wing;
+  if (state.room) args.room = state.room;
+  const scope = [state.wing, state.room].filter(Boolean).join(" / ");
+  $("list-title").textContent = scope ? `Results in ${scope}` : "Results everywhere";
+  const result = await tool("search", args);
+  return () => {
+    const rows = result.results.map((hit) => ({
+      id: hit.drawer_id,
+      text: hit.text,
+      wing: hit.wing,
+      room: hit.room,
+      date: hit.filed_at || hit.created_at,
+    }));
+    $("list-count").textContent = plural(rows.length, "match").replace("matchs", "matches");
+    drawRows(rows, "No memories matched.", false);
+    if (scope) {
+      $("list").prepend(
+        el(
+          "div",
+          { class: "empty" },
+          el("button", {
+            type: "button",
+            textContent: "Search everywhere instead",
+            onclick: guarded(() => search(state.query, true)),
+          }),
+        ),
+      );
+    }
+  };
+}
+
+async function search(query, everywhere = false) {
+  if (!(await mayLeave())) return;
+  if (everywhere || state.view === "trash") Object.assign(state, { wing: null, room: null });
+  Object.assign(state, { view: "search", query, offset: 0 });
+  closeDetail();
+  drawTree();
+  await loadList();
+}
+
+function drawRows(rows, emptyText, selectable) {
+  if (!rows.length) {
+    $("list").replaceChildren(el("p", { class: "empty", textContent: emptyText }));
+    return;
+  }
+  $("list").replaceChildren(
+    ...rows.map((row) => {
+      const item = el("div", { class: "item" });
+      item.dataset.id = row.id;
+      if (selectable && !state.readOnly) {
+        item.append(
+          el("input", {
+            type: "checkbox",
+            "aria-label": "Select this memory",
+            onchange: (event) => {
+              if (event.target.checked) state.selected.add(row.id);
+              else state.selected.delete(row.id);
+              drawBulk();
+            },
+          }),
+        );
+      }
+      item.append(
+        el(
+          "button",
+          { type: "button", onclick: guarded(() => openDrawer(row.id)) },
+          el("span", { class: "preview", textContent: (row.text || "").trim() || "(empty)" }),
+          el("span", {
+            class: "where",
+            textContent: [`${row.wing} / ${row.room}`, formatDate(row.date)].filter(Boolean).join(" · "),
+          }),
+        ),
+      );
+      return item;
+    }),
+  );
+  markOpen();
+}
+
+function drawBulk() {
+  $("bulk").hidden = state.selected.size === 0;
+  $("bulk-count").textContent = `${state.selected.size} selected`;
+}
+
+function markOpen() {
+  for (const item of document.querySelectorAll(".item")) {
+    item.classList.toggle("open", Boolean(state.open) && item.dataset.id === state.open.drawer_id);
+  }
+}
+
+// --- one memory -------------------------------------------------------------
+
+function closeDetail() {
+  detailTicket++;
+  state.open = null;
+  state.dirty = false;
+  document.body.classList.remove("reading");
+  $("detail").replaceChildren();
+  markOpen();
+}
+
+async function openDrawer(id) {
+  if (!(await mayLeave())) return;
+  const ticket = ++detailTicket;
+  let drawer = await tool("get_drawer", { drawer_id: id });
+  const whole = wholeId(drawer.drawer_id, drawer.metadata);
+  if (whole !== drawer.drawer_id) drawer = await tool("get_drawer", { drawer_id: whole });
+  if (ticket !== detailTicket) return;
+  state.open = drawer;
+  drawDetail();
+  markOpen();
+  document.body.classList.add("reading");
+  $("detail").scrollTop = 0;
+  $("detail").focus();
+}
+
+const backButton = () =>
+  el("button", {
+    type: "button",
+    id: "back",
+    textContent: "Back",
+    onclick: guarded(async () => (await mayLeave()) && closeDetail()),
+  });
+
+function drawDetail() {
+  const drawer = state.open;
+  const meta = drawer.metadata || {};
+  state.dirty = false;
+  const actions = el("div", { class: "actions" }, backButton());
+  if (!state.readOnly) {
+    actions.append(
+      el("button", { type: "button", textContent: "Edit", onclick: drawEditor }),
+      el("button", { type: "button", textContent: "Move", onclick: guarded(() => moveDrawers([drawer.drawer_id])) }),
+      el("button", {
+        type: "button",
+        class: "danger",
+        textContent: "Delete",
+        onclick: guarded(() => deleteDrawers([drawer.drawer_id])),
+      }),
+    );
+  }
+  const facts = Object.entries({
+    Filed: formatDate(meta.filed_at),
+    Changed: meta.last_modified !== meta.filed_at ? formatDate(meta.last_modified) : "",
+    "Filed by": meta.added_by || meta.agent,
+    Source: meta.source_file,
+    "Stored pieces": drawer.chunks,
+    ID: drawer.drawer_id,
+  }).filter(([, value]) => value);
+  const history = el(
+    "details",
+    {},
+    el("summary", { textContent: "Earlier versions" }),
+    el("div", {}),
+  );
+  history.addEventListener("toggle", guarded(() => history.open && loadHistory(history.lastChild)));
+  $("detail").replaceChildren(
+    el("h2", { textContent: `${drawer.wing} / ${drawer.room}` }),
+    actions,
+    el("p", { class: "text", textContent: drawer.content }),
+    el(
+      "details",
+      { open: true },
+      el("summary", { textContent: "About this memory" }),
+      el("dl", {}, ...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: String(v) })])),
+      meta.source_file
+        ? el("p", {
+            class: "note",
+            textContent:
+              "This came from a file. Changing or deleting it here leaves the file alone, and mining that file again can bring the original text back.",
+          })
+        : null,
+    ),
+    history,
+  );
+}
+
+async function loadHistory(box) {
+  const drawer = state.open;
+  const { versions } = await api("history", { drawer_id: drawer.drawer_id });
+  if (state.open !== drawer) return;
+  // A move also records the text it rewrote; only show text that differs.
+  const older = versions.filter((v, i) => v.content !== (i ? versions[i - 1].content : drawer.content));
+  box.replaceChildren(
+    ...(older.length
+      ? older.map((version) =>
+          el(
+            "div",
+            { class: "version" },
+            el("p", { class: "note", textContent: `Replaced ${formatDate(version.recorded_at)}` }),
+            el("p", { class: "text", textContent: version.content }),
+            state.readOnly
+              ? null
+              : el(
+                  "div",
+                  { class: "actions" },
+                  el("button", {
+                    type: "button",
+                    textContent: "Use this version",
+                    onclick: guarded(() => saveText(version.content)),
+                  }),
+                ),
+          ),
+        )
+      : [el("p", { class: "note", textContent: "This memory's text has not been edited." })]),
+  );
+}
+
+function drawEditor() {
+  const drawer = state.open;
+  const area = el("textarea", { value: drawer.content, "aria-label": "Memory text" });
+  // The browser turns every line ending into \n, so compare against that and
+  // put the original style back on save.
+  const before = area.value;
+  const save = el("button", {
+    type: "button",
+    class: "primary",
+    textContent: "Save",
+    disabled: true,
+    onclick: guarded(async () => {
+      save.disabled = true;
+      try {
+        const windows = /\r\n/.test(drawer.content) && !/(^|[^\r])\n/.test(drawer.content);
+        await saveText(windows ? area.value.replace(/\n/g, "\r\n") : area.value);
+      } finally {
+        save.disabled = !state.dirty;
+      }
+    }),
+  });
+  area.addEventListener("input", () => {
+    state.dirty = area.value !== before;
+    save.disabled = !state.dirty || !area.value.trim();
+  });
+  $("detail").replaceChildren(
+    el("h2", { textContent: `Editing ${drawer.wing} / ${drawer.room}` }),
+    el(
+      "div",
+      { class: "actions" },
+      save,
+      el("button", {
+        type: "button",
+        textContent: "Cancel",
+        onclick: guarded(async () => (await mayLeave()) && drawDetail()),
+      }),
+    ),
+    area,
+    drawer.content.includes("\uFFFD")
+      ? el("p", {
+          class: "note",
+          textContent: "The � marks are bytes this page cannot show. Saving would replace them with �.",
+        })
+      : null,
+    el("p", { class: "note", textContent: "The current text is kept under “Earlier versions”." }),
+  );
+  area.focus();
+}
+
+async function saveText(content) {
+  const drawer = state.open;
+  const now = await tool("get_drawer", { drawer_id: drawer.drawer_id });
+  if (now.content !== drawer.content) {
+    const go = await ask({
+      title: "This memory changed while you had it open",
+      text: "Something else edited it. Saving replaces that newer text, which stays under “Earlier versions”.",
+      confirm: "Save mine",
+    });
+    if (!go) return;
+  }
+  await tool("update_drawer", { drawer_id: drawer.drawer_id, content });
+  state.dirty = false;
+  toast("Saved.");
+  await openDrawer(drawer.drawer_id);
+  await refresh();
+}
+
+// --- moving and deleting ----------------------------------------------------
+
+/** Reload the list and counts without closing the open memory. */
+async function refresh() {
+  await Promise.all([loadTree(), loadList()]);
+}
+
+async function moveDrawers(ids) {
+  const from = ids.length === 1 && state.open ? state.open : { wing: state.wing, room: state.room };
+  const target = await ask({
+    title: ids.length === 1 ? "Move this memory" : `Move ${plural(ids.length, "memory")}`,
+    text: "Pick a wing and room, or type a new name.",
+    fields: [
+      { name: "wing", label: "Wing", value: from.wing, list: "wing-names" },
+      { name: "room", label: "Room", value: from.room, list: "room-names" },
+    ],
+    confirm: "Move",
+  });
+  if (!target) return;
+  const failures = [];
+  for (const id of ids) {
+    try {
+      await tool("update_drawer", { drawer_id: id, wing: target.wing.trim(), room: target.room.trim() });
+    } catch (error) {
+      failures.push(error.message);
+    }
+  }
+  const moved = ids.length - failures.length;
+  toast(
+    failures.length
+      ? `Moved ${moved} of ${ids.length}. ${failures[0]}`
+      : `Moved ${plural(moved, "memory")} to ${target.wing.trim()} / ${target.room.trim()}.`,
+  );
+  if (state.open && ids.includes(state.open.drawer_id)) await openDrawer(state.open.drawer_id);
+  await refresh();
+}
+
+async function deleteDrawers(ids) {
+  if (ids.length > 1) {
+    const sure = await ask({
+      title: `Delete ${plural(ids.length, "memory")}?`,
+      text: "They go to the trash, where you can restore them.",
+      confirm: "Delete",
+      danger: true,
+    });
+    if (!sure) return;
+  }
+  const { deleted, errors } = await api("delete", { drawer_ids: ids });
+  if (state.open && deleted.includes(state.open.drawer_id)) closeDetail();
+  toast(
+    errors.length
+      ? `Moved ${deleted.length} of ${ids.length} to the trash. ${errors[0].error}`
+      : `Moved ${plural(deleted.length, "memory")} to the trash.`,
+    deleted.length ? { label: "Undo", run: guarded(() => undoDelete(deleted)) } : null,
+  );
+  await refresh();
+}
+
+async function undoDelete(ids) {
+  const wanted = new Set(ids);
+  const { items } = await api("trash/list");
+  // Newest first, so the first match per id is the delete being undone.
+  for (const item of items) {
+    if (wanted.delete(item.drawer_id)) await api("trash/restore", { trash_id: item.trash_id });
+  }
+  toast(`Restored ${plural(ids.length - wanted.size, "memory")}.`);
+  await refresh();
+}
+
+// --- trash ------------------------------------------------------------------
+
+async function openTrash() {
+  if (!(await mayLeave())) return;
+  Object.assign(state, { view: "trash", wing: null, room: null });
+  $("search").value = "";
+  closeDetail();
+  drawTree();
+  await loadList();
+}
+
+async function loadTrash() {
+  $("list-title").textContent = "Trash";
+  const { items } = await api("trash/list");
+  return () => {
+    $("list-count").textContent = plural(items.length, "memory");
+    if (!items.length) {
+      $("list").replaceChildren(
+        el("p", { class: "empty", textContent: "Memories you delete on this page wait here until you remove them for good." }),
+      );
+      return;
+    }
+    const rows = items.map((item) =>
+      el(
+        "div",
+        { class: "item" },
+        el(
+          "button",
+          { type: "button", onclick: () => drawTrashItem(item) },
+          el("span", { class: "preview", textContent: item.preview.trim() || "(empty)" }),
+          el("span", {
+            class: "where",
+            textContent: `${item.wing} / ${item.room} · deleted ${formatDate(item.deleted_at)}`,
+          }),
+        ),
+      ),
+    );
+    if (!state.readOnly) {
+      rows.unshift(
+        el(
+          "div",
+          { class: "empty" },
+          el("button", {
+            type: "button",
+            class: "danger",
+            textContent: "Empty trash",
+            onclick: guarded(() => purge({ all: true }, `Delete ${plural(items.length, "memory")} forever?`)),
+          }),
+        ),
+      );
+    }
+    $("list").replaceChildren(...rows);
+  };
+}
+
+function drawTrashItem(item) {
+  document.body.classList.add("reading");
+  const actions = el("div", { class: "actions" }, backButton());
+  if (!state.readOnly) {
+    actions.append(
+      el("button", {
+        type: "button",
+        class: "primary",
+        textContent: "Restore",
+        onclick: guarded(async () => {
+          await api("trash/restore", { trash_id: item.trash_id });
+          closeDetail();
+          toast(`Restored to ${item.wing} / ${item.room}.`);
+          await refresh();
+        }),
+      }),
+      el("button", {
+        type: "button",
+        class: "danger",
+        textContent: "Delete forever",
+        onclick: guarded(() => purge({ trash_id: item.trash_id }, "Delete this memory forever?")),
+      }),
+    );
+  }
+  $("detail").replaceChildren(
+    el("h2", { textContent: `${item.wing} / ${item.room}` }),
+    actions,
+    el("p", { class: "text", textContent: item.preview }),
+    item.chars > item.preview.length
+      ? el("p", { class: "note", textContent: `The first part of ${item.chars.toLocaleString()} characters. Restoring brings back all of it.` })
+      : null,
+  );
+  $("detail").focus();
+}
+
+async function purge(body, title) {
+  const sure = await ask({
+    title,
+    text: "This cannot be undone.",
+    confirm: "Delete forever",
+    danger: true,
+  });
+  if (!sure) return;
+  await api("trash/purge", body);
+  closeDetail();
+  await loadList();
+}
+
+// --- start ------------------------------------------------------------------
+
+$("search-form").addEventListener(
+  "submit",
+  guarded(async (event) => {
+    event.preventDefault();
+    const query = $("search").value.trim();
+    if (query) await search(query);
+  }),
+);
+$("trash-button").addEventListener("click", guarded(openTrash));
+$("prev").addEventListener("click", guarded(() => browse(state.wing, state.room, Math.max(0, state.offset - PAGE_SIZE))));
+$("next").addEventListener("click", guarded(() => browse(state.wing, state.room, state.offset + PAGE_SIZE)));
+$("bulk-move").addEventListener("click", guarded(() => moveDrawers([...state.selected])));
+$("bulk-delete").addEventListener("click", guarded(() => deleteDrawers([...state.selected])));
+$("bulk-clear").addEventListener("click", () => {
+  state.selected.clear();
+  for (const box of document.querySelectorAll(".item input")) box.checked = false;
+  drawBulk();
+});
+window.addEventListener("beforeunload", (event) => state.dirty && event.preventDefault());
+
+guarded(async () => {
+  await useLaunchCode();
+  const info = await api("info");
+  state.readOnly = info.read_only;
+  if (info.read_only) {
+    $("banner").textContent = "This server is read-only. You can look, but not change anything.";
+    $("banner").hidden = false;
+  }
+  await loadTree();
+  await loadList();
+})();

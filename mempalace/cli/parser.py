@@ -650,6 +650,26 @@ def main():
         help="Permit a non-loopback bind with no token (only behind a trusted proxy)",
     )
 
+    # ui
+    p_ui = sub.add_parser(
+        "ui",
+        help="Open the memory page in a browser: browse, search, edit, move and delete memories",
+    )
+    p_ui.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port to start the server on when none is running (default: 8765)",
+    )
+    p_ui.add_argument(
+        "--read-only",
+        action="store_true",
+        help="When starting the server, let the page look but not change anything",
+    )
+    p_ui.add_argument(
+        "--no-browser", action="store_true", help="Print the one-time link instead of opening it"
+    )
+
     # status
     # migrate
     p_migrate = sub.add_parser(
@@ -1223,6 +1243,7 @@ def main():
         "sync": cmd_sync,
         "mcp": cmd_mcp,
         "serve": cmd_serve,
+        "ui": cmd_ui,
         "compress": cmd_compress,
         "wake-up": cmd_wakeup,
         "repair": cmd_repair,

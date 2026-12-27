@@ -244,6 +244,32 @@ using `repair --mode from-sqlite --source /path/to/new-salvage --palace
 /path/to/another-new-palace`. Knowledge graph and media files need separate
 recovery. Missing document text cannot be reconstructed from HNSW vectors.
 
+## `mempalace ui`
+
+Open the memory page in your browser: browse wings and rooms, search, read,
+edit, move and delete memories.
+
+```bash
+mempalace ui                # open the page, starting a local server if none runs
+mempalace ui --read-only    # a server it starts can look but not change anything
+mempalace ui --no-browser   # print the one-time link instead of opening it
+mempalace ui --port 9000    # port for a server it starts (default: 8765)
+```
+
+The page is part of the HTTP server (`mempalace serve`) at `/ui/`. If that
+server is already running for this palace, `mempalace ui` opens the page on it.
+Otherwise it starts one on this machine only and stops it on Ctrl-C.
+
+- **Edits** keep the previous text under "Earlier versions".
+- **Deletes** made on the page go to its trash (`ui_trash.jsonl` in the palace
+  directory) with the exact text, ids and dates, until you restore them or
+  empty the trash. A restored memory comes back without its earlier versions.
+  Deletes made by agents or the CLI do not use the trash.
+- **Mined files** are not touched. Mining a file again can bring back text you
+  changed or deleted here.
+- **Sign-in** uses a one-time code that expires after a minute. The page works
+  from this machine only: the server refuses browser requests from other origins.
+
 ## `mempalace mcp`
 
 Helper command that outputs setup syntax (like `claude mcp add...`) to connect MemPalace to your AI client, automatically handling paths.

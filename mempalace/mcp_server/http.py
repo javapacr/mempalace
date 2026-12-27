@@ -1013,6 +1013,9 @@ def _http_handle_get(handler) -> None:
         if not handler._request_rejected(require_auth=True):
             _http_serve_logstream_stream(handler)
         return
+    if _memory_ui.owns(path):
+        _memory_ui.handle_get(handler, path)
+        return
     if path.startswith("/sync/"):
         if handler._request_rejected(require_auth=True):
             return
@@ -1738,9 +1741,9 @@ def _build_http_server(host: str, port: int):
         do_DELETE = _http_handle_delete
 
         def do_POST(self):
-            if self._request_rejected(require_auth=True):
-                return
             path = urlparse(self.path).path
+            if _memory_ui.handle_post(self, path) or self._request_rejected(require_auth=True):
+                return
             if path not in _HTTP_MCP_PATHS:
                 _http_refuse(self, 404, "Not Found")
                 return

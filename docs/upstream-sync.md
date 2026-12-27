@@ -32,6 +32,7 @@ Each D-item is one stack commit, found with `git log --grep='^Fork-Item: D<n>$' 
 | D7 | `Fork-Item: D7` | Hermetic test env: scrub `XDG_CONFIG_HOME` (added in the 8c4865f sync, ccfdbd7) | 0727958, 020109a, ccfdbd7 | **Fork-only**, now the `XDG_CONFIG_HOME` scrub only (C8): upstream's conftest clears `MEMPALACE_*`/`MEMPAL_*` itself, and D7 adds the XDG pop after that block with the same restore contract. | `tests/conftest.py` |
 | D8 | `Fork-Item: D8` | Fork docs + tooling: BRDs, backlog, CLAUDE.md intent, this doc, Taskfile | f2e8893, d662218, 01be3cc, 79992c7, 4470229, e47dbc8, bfda597, 60500f1, 2e7f230, 61889ae, 3493cfa, e341e1c, 8613376 | **Fork-only** (not code; never promoted). The `pi-lens-ignore` suppression dropped this sync (C12): the line it annotated moved into upstream's shared marker I/O. | `CLAUDE.md`, `docs/backlog.md`, `docs/brd-*.md`, `docs/upstream-sync.md`, `Taskfile.yml`, `.gitignore` (`.mcp-palace/`) |
 | D9 | none (no remaining delta) | ci/pre-commit ruff pin 0.16.6 | c285504 | **Upstreamed** (37e1415). The stale `uv.lock` follow-up is retired: the lock at `d439d1e` pins ruff 0.16.6. | — |
+| D10 | `Fork-Item: D10` | Memory page: `mempalace ui`, served by the HTTP hub at `/ui/`, with a trash behind its deletes | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/`, `mempalace/cli/cmd_ui.py`, `tests/test_ui.py`. Hooks in upstream files: `mcp_server/http.py` (`_http_handle_get`, `do_POST`), `mcp_server/__init__.py` (import), `mcp_server/tools_write.py` (`_delete_record` calls `keep_if_requested` before the delete), `cli/{__init__,parser}.py` |
 
 ## Sync c5eaf27..d96ee6fc
 
@@ -143,6 +144,7 @@ The fork can be retired (installs switch to an upstream clone, intent D8) once e
 | inv-D3-facet | facet-backed CLI status with bookkeeping subtraction | none |
 | inv-D6 | repo-wing diary hint | none |
 | inv-D7 | `XDG_CONFIG_HOME` scrub in the conftest | none |
+| inv-D10 | memory page (`mempalace ui`) | none |
 
 Switch-over steps, once every row above is merged upstream:
 
