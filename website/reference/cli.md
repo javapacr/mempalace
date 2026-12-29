@@ -259,7 +259,9 @@ mempalace ui --port 9000    # port for a server it starts (default: 8765)
 It opens on a map of your palace, with each wing drawn as a hall and its rooms
 as tiles. Lines join wings that have saved tunnels, and each wing lists its
 tunnels, the rooms it shares a name with elsewhere, and its halls (names that
-come up together). These are look-only. In the list, `/` jumps to search and `j` / `k` move between memories.
+come up together). These are look-only. **Graph** draws wings, the tunnels
+between them and current knowledge graph facts as one network; a fact about
+something named like a wing lands on that wing. In the list, `/` jumps to search and `j` / `k` move between memories.
 
 The page is part of the HTTP server (`mempalace serve`) at `/ui/`. If that
 server is already running for this palace, `mempalace ui` opens the page on it.

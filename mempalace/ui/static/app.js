@@ -288,7 +288,7 @@ function drawTree() {
   $("wing-names").replaceChildren(...options(wings.map(([wing]) => wing)));
   const rooms = new Set(wings.flatMap(([, r]) => Object.keys(r)));
   $("room-names").replaceChildren(...options([...rooms].sort()));
-  for (const [id, view] of [["map-button", ["home"]], ["home-button", ["browse", "search"]], ["graph-button", ["graph"]], ["trash-button", ["trash"]]]) {
+  for (const [id, view] of [["map-button", ["home"]], ["home-button", ["browse", "search"]], ["graph-button", ["web", "graph"]], ["trash-button", ["trash"]]]) {
     $(id).setAttribute("aria-current", String(view.includes(state.view)));
   }
 }
@@ -310,12 +310,16 @@ async function loadList() {
   drawBulk();
   $("entity-form").hidden = state.view !== "graph";
   document.body.classList.toggle("on-map", state.view === "home");
+  document.body.classList.toggle("on-web", state.view === "web");
+  $("graph-tabs").hidden = !["web", "graph"].includes(state.view);
+  $("tab-web").setAttribute("aria-pressed", String(state.view === "web"));
+  $("tab-facts").setAttribute("aria-pressed", String(state.view === "graph"));
   $("prev").textContent = state.view === "graph" ? "Previous" : "Newer";
   $("next").textContent = state.view === "graph" ? "Next" : "Older";
   $("pager").hidden = true;
   $("list-count").textContent = "";
   $("list").replaceChildren(el("p", { class: "empty", textContent: "Loading…" }));
-  const show = { browse: loadBrowse, search: loadSearch, trash: loadTrash, graph: loadGraph, home: loadHome }[state.view];
+  const show = { browse: loadBrowse, search: loadSearch, trash: loadTrash, graph: loadGraph, web: loadWeb, home: loadHome }[state.view];
   try {
     const draw = await show();
     if (ticket === listTicket) draw();
@@ -529,6 +533,350 @@ function drawWing(wing, first) {
   );
   document.body.classList.add("reading");
   $("detail").focus({ preventScroll: true });
+}
+
+// --- the palace as one network ---------------------------------------------
+
+/** Facts read for the network, a page of the server's largest size at a time. */
+const WEB_FACT_PAGES = 10;
+/** Names drawn besides the wings; the best connected are kept. */
+const WEB_NAMES = 140;
+/** Up to this many nodes every name is written; beyond it, on hover. */
+const WEB_LABELS = 60;
+
+const web = { nodes: new Map(), edges: [], show: { tunnels: true, facts: true, rooms: false }, data: null, focus: null, view: null };
+
+async function openWeb() {
+  if (!(await mayLeave())) return;
+  Object.assign(state, { view: "web", wing: null, room: null, offset: 0 });
+  $("search").value = "";
+  closeDetail();
+  drawTree();
+  await loadList();
+}
+
+async function readFacts() {
+  const facts = [];
+  let total = 0;
+  for (let page = 0; page < WEB_FACT_PAGES; page++) {
+    const result = await tool("kg_timeline", { limit: 100, offset: page * 100 });
+    facts.push(...result.timeline);
+    total = result.total;
+    if (!result.timeline.length || facts.length >= total) break;
+  }
+  return { facts, total };
+}
+
+async function loadWeb() {
+  $("list-title").textContent = "How your palace connects";
+  const [records, graph] = await Promise.all([tool("list_tunnels"), readFacts()]);
+  return () => {
+    web.data = { tunnels: readTunnels(records), ...graph };
+    drawWeb();
+  };
+}
+
+/**
+ * Wings, the names that join them, and current facts, as one set of nodes. A
+ * fact about something named like a wing lands on that wing.
+ */
+function buildWeb() {
+  const nodes = new Map();
+  const edges = new Map();
+  const wingNode = (wing) => {
+    const id = `w:${wingKey(wing)}`;
+    if (!nodes.has(id)) {
+      const size = Object.values(state.taxonomy[wing] || {}).reduce((sum, n) => sum + n, 0);
+      nodes.set(id, { id, label: wing, wing, size });
+    }
+    return nodes.get(id);
+  };
+  const named = (name) => {
+    const wing = knownWing(name);
+    if (wing) return wingNode(wing);
+    const id = `n:${name.trim().toLowerCase()}`;
+    if (!nodes.has(id)) nodes.set(id, { id, label: name });
+    return nodes.get(id);
+  };
+  const join = (from, to, kind, text) => {
+    if (from === to) return;
+    const [a, b] = kind === "fact" || from.id < to.id ? [from, to] : [to, from];
+    const key = JSON.stringify([kind, a.id, b.id]);
+    if (!edges.has(key)) edges.set(key, { from: a, to: b, kind, texts: [] });
+    if (text && !edges.get(key).texts.includes(text)) edges.get(key).texts.push(text);
+  };
+
+  if (web.show.tunnels) {
+    for (const { ends, label, kind } of web.data.tunnels) {
+      const [a, b] = ends.map((end) => wingNode(end.wing));
+      if (endName(ends[0].room) === ends[0].room) {
+        join(a, b, "tunnel", label || `${ends[0].room} ⇄ ${ends[1].room}`);
+      } else {
+        // An automatic tunnel is a name two wings share: draw it once, between them.
+        const shared = named(endName(ends[0].room));
+        join(a, shared, "tunnel", kind === "topic" ? "shared topic" : "shared name");
+        join(b, shared, "tunnel", kind === "topic" ? "shared topic" : "shared name");
+      }
+    }
+  }
+  if (web.show.facts) {
+    const today = new Date().toISOString().slice(0, 10);
+    for (const fact of web.data.facts) {
+      if ((fact.valid_to && fact.valid_to < today) || (fact.valid_from && fact.valid_from > today)) continue;
+      join(named(fact.subject), named(fact.object), "fact", relation(fact.predicate));
+    }
+  }
+  if (web.show.rooms) {
+    const rooms = new Map();
+    for (const [wing, inside] of Object.entries(state.taxonomy)) {
+      for (const room of Object.keys(inside)) {
+        if (room !== "general" && room !== "diary") rooms.set(room, [...(rooms.get(room) || []), wing]);
+      }
+    }
+    for (const [room, wings] of rooms) {
+      if (wings.length < 2) continue;
+      const id = `r:${room}`;
+      nodes.set(id, { id, label: room, room: true });
+      for (const wing of wings) join(wingNode(wing), nodes.get(id), "room", "same room name");
+    }
+  }
+
+  const all = [...edges.values()];
+  const degree = new Map();
+  for (const { from, to } of all) {
+    degree.set(from, (degree.get(from) || 0) + 1);
+    degree.set(to, (degree.get(to) || 0) + 1);
+  }
+  const names = [...degree.keys()].filter((node) => !node.wing).sort((a, b) => degree.get(b) - degree.get(a));
+  const dropped = new Set(names.slice(WEB_NAMES));
+  web.edges = all.filter(({ from, to }) => !dropped.has(from) && !dropped.has(to));
+  web.nodes = new Map();
+  for (const edge of web.edges) {
+    for (const node of [edge.from, edge.to]) web.nodes.set(node.id, node);
+  }
+  return { hidden: dropped.size };
+}
+
+/** A small force layout: nodes push apart, links pull together. */
+function layOut(nodes, edges) {
+  nodes.forEach((node, i) => {
+    const angle = i * 2.39996;
+    const radius = 30 * Math.sqrt(i + 1);
+    Object.assign(node, { x: radius * Math.cos(angle), y: radius * Math.sin(angle) });
+  });
+  const ideal = 90;
+  for (let step = 0; step < 300; step++) {
+    const heat = 30 * (1 - step / 300) + 0.5;
+    for (const node of nodes) Object.assign(node, { dx: -node.x * 0.08, dy: -node.y * 0.11 });
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        const x = a.x - b.x || 0.1;
+        const y = a.y - b.y || 0.1;
+        const apart = x * x + y * y;
+        // Only near neighbours push, so unlinked groups do not drift far off.
+        if (apart > 90000) continue;
+        const push = (ideal * ideal) / Math.max(apart, 100);
+        a.dx += x * push;
+        a.dy += y * push;
+        b.dx -= x * push;
+        b.dy -= y * push;
+      }
+    }
+    for (const { from, to } of edges) {
+      const x = from.x - to.x;
+      const y = from.y - to.y;
+      const pull = Math.hypot(x, y) / ideal / 4;
+      from.dx -= x * pull;
+      from.dy -= y * pull;
+      to.dx += x * pull;
+      to.dy += y * pull;
+    }
+    for (const node of nodes) {
+      const far = Math.hypot(node.dx, node.dy) || 1;
+      node.x += (node.dx / far) * Math.min(far, heat);
+      node.y += (node.dy / far) * Math.min(far, heat);
+    }
+  }
+}
+
+function setView(picture, view) {
+  web.view = view;
+  picture.setAttribute("viewBox", view.join(" "));
+}
+
+/** Show everything, but never blow a small network up past its own size. */
+function fitWeb(picture) {
+  const nodes = [...web.nodes.values()];
+  const xs = nodes.map((node) => node.x);
+  const ys = nodes.map((node) => node.y);
+  const width = Math.max(Math.max(...xs) - Math.min(...xs) + 160, picture.clientWidth || 600);
+  const height = Math.max(Math.max(...ys) - Math.min(...ys) + 100, picture.clientHeight || 400);
+  setView(picture, [(Math.max(...xs) + Math.min(...xs) - width) / 2, (Math.max(...ys) + Math.min(...ys) - height) / 2, width, height]);
+}
+
+function zoomWeb(picture, factor, at = [0.5, 0.5]) {
+  const [x, y, width, height] = web.view;
+  const scale = Math.min(Math.max(factor, 120 / width), 20000 / width);
+  setView(picture, [x + width * at[0] * (1 - scale), y + height * at[1] * (1 - scale), width * scale, height * scale]);
+}
+
+function drawWeb() {
+  const { hidden } = buildWeb();
+  web.focus = null;
+  if (document.body.classList.contains("reading")) closeDetail();
+  const nodes = [...web.nodes.values()];
+  const lonely = Object.keys(state.taxonomy).filter((wing) => !web.nodes.has(`w:${wingKey(wing)}`));
+  const toggle = (key, label) => {
+    const box = el("input", { type: "checkbox", checked: web.show[key], onchange: () => {
+      web.show[key] = box.checked;
+      drawWeb();
+    } });
+    return el("label", { class: `key key-${key}` }, box, el("i", {}), label);
+  };
+  const notes = [
+    web.data.total > web.data.facts.length ? `Only the oldest ${web.data.facts.length.toLocaleString()} of ${web.data.total.toLocaleString()} facts are drawn.` : "",
+    hidden ? `${hidden.toLocaleString()} less connected names are left out.` : "",
+    lonely.length ? `Not connected: ${lonely.slice(0, 12).join(", ")}${lonely.length > 12 ? ` and ${lonely.length - 12} more` : ""}.` : "",
+  ].filter(Boolean);
+  $("list-count").textContent = nodes.length ? `${plural(nodes.length, "node")}, ${plural(web.edges.length, "link")}` : "";
+  const tools = el(
+    "div",
+    { class: "webtools" },
+    toggle("tunnels", "Tunnels"),
+    toggle("facts", "Facts"),
+    toggle("rooms", "Same room names"),
+  );
+  const foot = notes.length ? el("p", { class: "webnote", textContent: notes.join(" ") }) : null;
+  if (!nodes.length) {
+    $("list").replaceChildren(tools, el("p", { class: "empty", textContent: "Nothing is connected yet. Tunnels come from mining or are added by hand, and facts from the knowledge graph." }), ...(foot ? [foot] : []));
+    return;
+  }
+  layOut(nodes, web.edges);
+
+  const picture = svg("svg", { class: `web${nodes.length > WEB_LABELS ? " quiet" : ""}`, role: "group", "aria-label": "Network of wings, shared names and facts" });
+  picture.append(
+    svg("defs", {}, svg("marker", { id: "arrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "8", markerHeight: "8", markerUnits: "userSpaceOnUse", orient: "auto" }, svg("path", { d: "M0 0L10 5L0 10z" }))),
+  );
+  const radius = (node) => (node.wing ? Math.min(30, 11 + Math.log2(1 + node.size) * 1.4) : 7);
+  for (const edge of web.edges) {
+    const { from, to } = edge;
+    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    // Stop at the rim of each circle so an arrowhead stays visible.
+    const trim = (node, sign) => [node.x + (sign * (to.x - from.x) * radius(node)) / length, node.y + (sign * (to.y - from.y) * radius(node)) / length];
+    const [x1, y1] = trim(from, 1);
+    const [x2, y2] = trim(to, -1);
+    const line = svg("line", { x1, y1, x2, y2, class: edge.kind });
+    if (edge.kind === "fact") line.setAttribute("marker-end", "url(#arrow)");
+    edge.line = line;
+    const words = edge.texts.slice(0, 2).join(", ") + (edge.texts.length > 2 ? ` +${edge.texts.length - 2}` : "");
+    edge.word = svg("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 + (edge.kind === "fact" ? 12 : -5), class: `word${web.edges.length > 14 ? " later" : ""}` }, words);
+    picture.append(line);
+  }
+  picture.append(...web.edges.map((edge) => edge.word));
+  for (const node of nodes) {
+    const kind = node.wing ? `wing ${wingClass(node.wing)}` : node.room ? "room-name" : "name";
+    const shape = svg(
+      "g",
+      { class: `node ${kind}`, transform: `translate(${node.x} ${node.y})`, tabindex: "0", role: "button", "aria-label": node.label },
+      svg("circle", { r: radius(node) }),
+      svg("text", { y: radius(node) + 14 }, node.label.length > 28 ? `${node.label.slice(0, 27)}…` : node.label),
+    );
+    shape.addEventListener("click", () => focusNode(node));
+    shape.addEventListener("keydown", (event) => event.key === "Enter" && focusNode(node));
+    node.shape = shape;
+    picture.append(shape);
+  }
+
+  // Drag the background to move, wheel to zoom.
+  let held = null;
+  picture.addEventListener("pointerdown", (event) => {
+    if (event.target.closest(".node")) return;
+    held = [event.clientX, event.clientY];
+    picture.setPointerCapture(event.pointerId);
+  });
+  picture.addEventListener("pointermove", (event) => {
+    if (!held) return;
+    const [x, y, width, height] = web.view;
+    const scale = Math.max(width / picture.clientWidth, height / picture.clientHeight);
+    setView(picture, [x - (event.clientX - held[0]) * scale, y - (event.clientY - held[1]) * scale, width, height]);
+    held = [event.clientX, event.clientY];
+  });
+  for (const end of ["pointerup", "pointercancel"]) picture.addEventListener(end, () => (held = null));
+  picture.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    const box = picture.getBoundingClientRect();
+    zoomWeb(picture, event.deltaY > 0 ? 1.15 : 1 / 1.15, [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height]);
+  }, { passive: false });
+
+  const button = (label, name, go) => el("button", { type: "button", textContent: label, "aria-label": name, onclick: go });
+  tools.append(
+    el("span", { class: "zoom" }, button("+", "Zoom in", () => zoomWeb(picture, 1 / 1.3)), button("−", "Zoom out", () => zoomWeb(picture, 1.3)), button("Fit", "Show everything", () => fitWeb(picture))),
+  );
+  $("list").replaceChildren(tools, picture, ...(foot ? [foot] : []));
+  fitWeb(picture);
+}
+
+function lightWeb() {
+  const near = new Set([web.focus]);
+  for (const edge of web.edges) {
+    const on = edge.from === web.focus || edge.to === web.focus;
+    if (on) near.add(edge.from).add(edge.to);
+    edge.line.classList.toggle("on", on);
+    edge.line.classList.toggle("off", Boolean(web.focus) && !on);
+    edge.word.classList.toggle("on", on);
+    edge.word.classList.toggle("off", Boolean(web.focus) && !on);
+  }
+  for (const node of web.nodes.values()) {
+    node.shape.classList.toggle("on", Boolean(web.focus) && near.has(node));
+    node.shape.classList.toggle("off", Boolean(web.focus) && !near.has(node));
+  }
+}
+
+function focusNode(node) {
+  detailTicket++;
+  web.focus = node;
+  lightWeb();
+  const rows = web.edges
+    .filter((edge) => edge.from === node || edge.to === node)
+    .map((edge) => {
+      const other = edge.from === node ? edge.to : edge.from;
+      const arrow = edge.kind !== "fact" ? "⇄" : edge.from === node ? "→" : "←";
+      return el(
+        "li",
+        {},
+        el("span", { class: "from", textContent: arrow }),
+        el("button", { type: "button", class: `end ${other.wing ? wingClass(other.wing) : ""}`, textContent: other.label, onclick: () => focusNode(other) }),
+        el("span", { class: "why", textContent: `${edge.kind === "fact" ? "fact" : edge.kind === "room" ? "room" : "tunnel"} · ${edge.texts.join(", ")}` }),
+      );
+    });
+  const action = (label, go, className = "") => el("button", { type: "button", class: className, textContent: label, onclick: guarded(go) });
+  $("detail").replaceChildren(
+    el(
+      "div",
+      { class: "wingpanel" },
+      el("h2", { class: node.wing ? wingClass(node.wing) : "" }, el("i", { class: "dot" }), node.label),
+      el(
+        "div",
+        { class: "actions" },
+        node.wing ? action("See memories", () => browse(node.wing, null), "primary") : action("Search memories", () => {
+          state.wing = null;
+          state.room = null;
+          $("search").value = node.label.slice(0, 250);
+          return search($("search").value);
+        }, "primary"),
+        action("Facts", async () => {
+          await openGraph();
+          await openEntity(node.label);
+        }),
+        backButton(),
+      ),
+      el("h3", { textContent: "Connected to" }),
+      el("ul", { class: "links" }, ...rows),
+    ),
+  );
+  document.body.classList.add("reading");
 }
 
 const ROOM_TILES = 8;
@@ -752,6 +1100,10 @@ function closeDetail() {
   $("detail").replaceChildren();
   mapFocus = null;
   paintTunnels();
+  if (web.focus) {
+    web.focus = null;
+    lightWeb();
+  }
   markOpen();
 }
 
@@ -1293,7 +1645,7 @@ document.addEventListener(
       $("search").focus();
       return;
     }
-    if (event.key === "Escape" && state.view === "home") closeDetail();
+    if (event.key === "Escape" && (state.view === "home" || state.view === "web")) closeDetail();
     if (event.key !== "j" && event.key !== "k") return;
     const items = [...document.querySelectorAll(".item[data-id]")];
     if (!items.length) return;
@@ -1303,7 +1655,9 @@ document.addEventListener(
     await openDrawer(next.dataset.id);
   }),
 );
-$("graph-button").addEventListener("click", guarded(() => openGraph()));
+$("graph-button").addEventListener("click", guarded(openWeb));
+$("tab-web").addEventListener("click", guarded(openWeb));
+$("tab-facts").addEventListener("click", guarded(() => openGraph()));
 $("entity-form").addEventListener(
   "submit",
   guarded(async (event) => {

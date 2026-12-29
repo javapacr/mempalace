@@ -242,3 +242,53 @@ body.on-map.reading #detail { display: block; border-left: 1px solid var(--line)
   body.on-map.reading #list-pane { display: none; }
   body.on-map.reading #detail { border-left: 0; }
 }
+
+/* --- the network ----------------------------------------------------- */
+#graph-tabs { margin-left: auto; display: flex; gap: 4px; }
+#graph-tabs button { font-size: 12px; padding: 3px 10px; }
+#graph-tabs button[aria-pressed="true"] { background: var(--tint); border-color: var(--accent); }
+body.on-web main { grid-template-columns: 64px 210px 1fr; }
+body.on-web.reading main { grid-template-columns: 64px 210px minmax(300px, 1fr) 340px; }
+body.on-web #detail { display: none; }
+body.on-web.reading #detail { display: block; border-left: 1px solid var(--line); overflow-y: auto; }
+body.on-web #list-pane { display: flex; flex-direction: column; overflow: hidden; }
+body.on-web #list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.webtools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.webtools label { display: flex; align-items: center; gap: 6px; }
+.key i { display: inline-block; width: 22px; border-top: 2px dashed var(--ink); }
+.key-facts i { border-top: 2px solid var(--accent); }
+.key-rooms i { border-top: 2px dotted var(--muted); }
+.zoom { margin-left: auto; display: flex; gap: 4px; }
+.zoom button { padding: 2px 10px; }
+.webnote { margin: 0; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.web { flex: 1; min-height: 0; width: 100%; touch-action: none; cursor: grab; }
+.web:active { cursor: grabbing; }
+.web line { stroke: var(--ink); stroke-width: 1.5; opacity: .4; }
+.web line.tunnel { stroke-dasharray: 6 4; }
+.web line.fact { stroke: var(--accent); opacity: .7; }
+.web line.room { stroke: var(--muted); stroke-dasharray: 2 4; }
+.web marker path { fill: var(--accent); }
+.web text { fill: var(--ink); font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+.web .word { fill: var(--muted); font-size: 10.5px; }
+.web .word.later { display: none; }
+.web .word.on { display: inline; }
+.web .node { cursor: pointer; }
+.web .node circle { stroke: var(--panel); stroke-width: 2; }
+.web .wing circle { fill: var(--wing); }
+.web .wing text { font-weight: 600; font-size: 13px; }
+.web .name circle { fill: var(--panel); stroke: var(--ink); stroke-width: 1.5; }
+.web .room-name circle { fill: var(--line); stroke: var(--muted); }
+.web .node:hover circle, .web .node:focus-visible circle { stroke: var(--accent); stroke-width: 3; }
+.web.quiet .name text, .web.quiet .room-name text { display: none; }
+.web.quiet .name:hover text, .web.quiet .room-name:hover text, .web.quiet .node:focus text, .web.quiet .node.on text { display: inline; }
+.web line.on { opacity: 1; stroke-width: 2.5; }
+.web .off, .web line.off { opacity: .08; }
+.web .node:focus { outline: none; }
+.webtools label { white-space: nowrap; }
+@media (max-width: 860px) {
+  body.on-web main { display: block; overflow-y: auto; }
+  body.on-web nav { display: none; }
+  body.on-web #list-pane { overflow: visible; }
+  body.on-web.reading #list-pane { display: none; }
+  body.on-web .web { flex: none; height: 65vh; }
+}
