@@ -991,6 +991,19 @@ class MempalaceConfig:
         return parse_bool(value) is True
 
     @property
+    def convo_mask_secrets(self):
+        """Whether the conversation miner masks API keys and tokens. On by default.
+
+        Opt out with ``convo.mask_secrets`` or ``MEMPALACE_CONVO_MASK_SECRETS=0``.
+        """
+        flag = env_flag("MEMPALACE_CONVO_MASK_SECRETS")
+        if flag is not None:
+            return flag
+        convo = self._file_config.get("convo")
+        value = convo.get("mask_secrets", True) if isinstance(convo, dict) else True
+        return parse_bool(value) is not False
+
+    @property
     def hall_keywords(self):
         """Mapping of hall names to keyword lists."""
         return self._file_config.get("hall_keywords", DEFAULT_HALL_KEYWORDS)
