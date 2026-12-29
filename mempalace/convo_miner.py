@@ -52,6 +52,7 @@ from .palace import (
     raise_if_files_failed,
     write_file_drawers,
 )
+from .secret_mask import mask_secrets
 from .source_identity import identity_metadata, source_directory_identity
 from .timeutil import parse_timestamp, utc_now_iso
 
@@ -1155,6 +1156,7 @@ def _mine_convos_impl(
     palace_config = MempalaceConfig(palace_path=palace_path)
     cfg_chunk_size = palace_config.chunk_size
     spellcheck = palace_config.convo_spellcheck
+    mask = palace_config.convo_mask_secrets
     # Only override convo_miner's MIN_CHUNK_SIZE when the user has set
     # min_chunk_size explicitly. min_chunk_size_explicit returns the
     # validated value or None — None keeps convo's lower 30-char floor
@@ -1263,6 +1265,11 @@ def _mine_convos_impl(
             # same conversation: dropping the copy would hide it from anything
             # scoped to this source.
             content = "\n\n".join(conversations)
+            # Before chunking, so no key is split across drawers or reaches
+            # room, hall or entity metadata.
+            if mask and (masked := mask_secrets(content)) != content:
+                content = masked
+                normalize_run.applied.add("conversations.secret_mask")
 
             # Chunk — either exchange pairs or general extraction
             if extract_mode == "general":
