@@ -37,6 +37,7 @@ Each D-item is one stack commit, found with `git log --grep='^Fork-Item: D<n>$' 
 | D12 | `Fork-Item: D12` | Memory page layout: palace map home, three panes, wing colours, `/` `j` `k` keys (needs D10, D11) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only |
 | D13 | `Fork-Item: D13` | Tunnels and halls on the memory page's map (needs D12) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only; reads through `mempalace_list_tunnels` and `mempalace_list_hallways` |
 | D14 | `Fork-Item: D14` | Network view on the memory page: wings, tunnels and facts together (needs D13) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only; reads through `mempalace_list_tunnels` and `mempalace_kg_timeline` |
+| D15 | `Fork-Item: D15` | Convo miner masks API keys and tokens before chunking (on by default; `convo.mask_secrets` / `MEMPALACE_CONVO_MASK_SECRETS`) | — | **Fork-only**, added after the d96ee6fc sync. | `mempalace/secret_mask.py`, `mempalace/{config,convo_miner}.py`, `tests/{test_secret_mask,test_hub_search_settings}.py` |
 
 ## Sync c5eaf27..d96ee6fc
 
@@ -153,6 +154,7 @@ The fork can be retired (installs switch to an upstream clone, intent D8) once e
 | inv-D12 | memory page map and three-pane layout | none |
 | inv-D13 | tunnels and halls on the memory page map | none |
 | inv-D14 | network view of the palace on the memory page | none |
+| inv-D15 | secret masking in the convo miner | none |
 
 Switch-over steps, once every row above is merged upstream:
 
