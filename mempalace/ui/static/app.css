@@ -208,3 +208,37 @@ body.on-map #list-title { font-size: 22px; letter-spacing: -.02em; }
   body.on-map #list-pane { overflow: visible; }
   .rail button { min-width: 68px; }
 }
+
+/* --- tunnels and halls ----------------------------------------------- */
+body.on-map.reading main { grid-template-columns: 64px 210px minmax(300px, 1fr) 360px; }
+body.on-map.reading #detail { display: block; border-left: 1px solid var(--line); overflow-y: auto; }
+.plan { position: relative; align-content: flex-start; }
+.plan.linked { row-gap: 40px; column-gap: 24px; padding-top: 26px; }
+.tunnels { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke: var(--ink); }
+.tunnels path { opacity: .28; stroke-dasharray: 7 5; stroke-linecap: round; }
+.tunnels path.on { opacity: .9; stroke: var(--accent); stroke-dasharray: none; }
+.tunnels path.off { opacity: .06; }
+.hall.dim { opacity: .4; }
+.hall.focus { outline: 2px solid var(--accent); }
+.hall-links { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; border: 0; background: none; color: var(--muted); font-size: 12px; padding: 5px 10px; }
+.hall-links:hover { background: var(--tint); color: var(--ink); }
+.room-tile.lit { outline: 2px solid var(--wing); }
+.wingpanel { padding: 18px 18px 40px; }
+.wingpanel h2 { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.wingpanel h3 { font-size: 14px; margin: 22px 0 2px; }
+.wingpanel #back { display: inline-block; }
+.wingpanel .why { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+.links { list-style: none; margin: 0; padding: 0; }
+.links li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.links .from { font-weight: 600; overflow-wrap: anywhere; }
+.links .why { flex-basis: 100%; margin: 0; }
+.links .end { border-left: 3px solid var(--wing); padding: 2px 8px; font-size: 12.5px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.hall-link { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+.hall-link .why { display: block; }
+.hall-link:hover strong { color: var(--accent); }
+@media (max-width: 1100px) { body.on-map.reading main { grid-template-columns: 64px 180px minmax(240px, 1fr) 300px; } }
+@media (max-width: 860px) {
+  body.on-map.reading main { display: block; }
+  body.on-map.reading #list-pane { display: none; }
+  body.on-map.reading #detail { border-left: 0; }
+}

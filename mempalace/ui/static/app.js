@@ -328,13 +328,223 @@ async function loadList() {
   }
 }
 
+// --- tunnels and halls on the map ------------------------------------------
+
+/** Lines drawn at once before the map shows only the wing in focus. */
+const MAX_LINES = 40;
+const HALL_PAGE = 20;
+const MAX_TUNNEL_ROWS = 50;
+
+let tunnels = [];
+let mapFocus = null;
+const planWatch = new ResizeObserver(() => paintTunnels());
+
+/** Tunnels may name a wing with hyphens or spaces where drawers use underscores. */
+const wingKey = (name) => String(name || "").trim().toLowerCase().replace(/[- ]/g, "_");
+
+function knownWing(name) {
+  const key = wingKey(name);
+  return Object.keys(state.taxonomy).find((wing) => wingKey(wing) === key) || null;
+}
+
+/** Saved tunnels as pairs of ends, keeping those between two wings on the map. */
+function readTunnels(records) {
+  return (Array.isArray(records) ? records : []).flatMap((record) => {
+    const ends = [record.source, record.target].map((end) => ({ wing: knownWing(end?.wing), room: String(end?.room || "") }));
+    if (!ends[0].wing || !ends[1].wing || ends[0].wing === ends[1].wing) return [];
+    return [{ ends, label: record.label || "", kind: record.kind || "explicit" }];
+  });
+}
+
+/** One entry per pair of wings, with how many tunnels join them. */
+function wingPairs() {
+  const pairs = new Map();
+  for (const { ends } of tunnels) {
+    const wings = [ends[0].wing, ends[1].wing].sort();
+    const key = JSON.stringify(wings);
+    pairs.set(key, { wings, count: (pairs.get(key)?.count || 0) + 1 });
+  }
+  return [...pairs.values()];
+}
+
+function paintTunnels() {
+  const plan = document.querySelector(".plan");
+  if (!plan) return;
+  const halls = new Map([...plan.querySelectorAll(".hall")].map((hall) => [hall.dataset.wing, hall]));
+  const pairs = wingPairs();
+  const mine = pairs.filter((pair) => pair.wings.includes(mapFocus));
+  const joined = new Set(mine.flatMap((pair) => pair.wings));
+  for (const [wing, hall] of halls) {
+    hall.classList.toggle("focus", wing === mapFocus);
+    hall.classList.toggle("dim", mine.length > 0 && !joined.has(wing));
+  }
+  const drawn = pairs.length > MAX_LINES ? mine : pairs;
+  const box = plan.getBoundingClientRect();
+  const place = (wing) => {
+    const rect = halls.get(wing).getBoundingClientRect();
+    return { x: rect.left + rect.width / 2 - box.left, top: rect.top - box.top, bottom: rect.bottom - box.top };
+  };
+  // Lines start and end on the edges of wings, so they run through the gaps
+  // between them rather than over their names.
+  const route = (from, to) => {
+    const [a, b] = [from, to].sort((p, q) => p.top - q.top);
+    if (b.top < a.bottom) return `M${a.x} ${a.top} C${a.x} ${a.top - 28} ${b.x} ${b.top - 28} ${b.x} ${b.top}`;
+    const middle = (a.bottom + b.top) / 2;
+    return `M${a.x} ${a.bottom} C${a.x} ${middle} ${b.x} ${middle} ${b.x} ${b.top}`;
+  };
+  const layer = svg("svg", { class: "tunnels", "aria-hidden": "true" });
+  for (const { wings, count } of drawn) {
+    if (!halls.has(wings[0]) || !halls.has(wings[1])) continue;
+    const path = svg("path", { d: route(...wings.map(place)) });
+    if (wings.includes(mapFocus)) path.setAttribute("class", "on");
+    else if (mine.length) path.setAttribute("class", "off");
+    path.style.strokeWidth = `${Math.min(6, 1.5 + Math.log2(count))}px`;
+    layer.append(path);
+  }
+  plan.querySelector(".tunnels")?.remove();
+  plan.append(layer);
+}
+
+async function openWing(wing) {
+  const ticket = ++detailTicket;
+  mapFocus = wing;
+  paintTunnels();
+  const halls = await tool("list_hallways", { wing, limit: HALL_PAGE, offset: 0 });
+  if (ticket !== detailTicket || state.view !== "home") return;
+  drawWing(wing, halls);
+}
+
+/** Automatic tunnels end on a name ("entity:Ana", "topic:backups"), not a room. */
+const endName = (room) => room.replace(/^(entity|topic):/, "");
+
+/** A room that exists opens as that room; a topic or entity end opens its wing. */
+function tunnelEnd({ wing, room }) {
+  const real = Object.hasOwn(state.taxonomy[wing] || {}, room);
+  return el("button", {
+    type: "button",
+    class: `end ${wingClass(wing)}`,
+    textContent: endName(room) === room ? `${wing} / ${room}` : wing,
+    onclick: guarded(() => browse(wing, real ? room : null)),
+  });
+}
+
+function drawWing(wing, first) {
+  const mine = tunnels
+    .filter(({ ends }) => ends.some((end) => end.wing === wing))
+    .map((t) => ({ ...t, ends: t.ends[0].wing === wing ? t.ends : [t.ends[1], t.ends[0]] }));
+  const kinds = { explicit: "saved by hand", topic: "shared topic", entity: "shared name" };
+  const tunnelRows = mine.slice(0, MAX_TUNNEL_ROWS).map(({ ends, label, kind }) =>
+    el(
+      "li",
+      {},
+      el("span", { class: "from", textContent: `${endName(ends[0].room)} ⇄` }),
+      tunnelEnd(ends[1]),
+      el("span", { class: "why", textContent: [kinds[kind] || kind, kind === "explicit" && label].filter(Boolean).join(" · ") }),
+    ),
+  );
+  // "general" and "diary" turn up in most wings, so sharing them says nothing.
+  const same = Object.keys(state.taxonomy[wing] || {})
+    .filter((room) => room !== "general" && room !== "diary")
+    .sort()
+    .flatMap((room) => {
+      const others = Object.keys(state.taxonomy).filter((other) => other !== wing && Object.hasOwn(state.taxonomy[other], room));
+      if (!others.length) return [];
+      return [
+        el(
+          "li",
+          {},
+          el("span", { class: "from", textContent: room }),
+          ...others.slice(0, 8).map((other) => el("button", { type: "button", class: `end ${wingClass(other)}`, textContent: other, onclick: guarded(() => browse(other, room)) })),
+          others.length > 8 ? el("span", { class: "why", textContent: `and ${others.length - 8} more` }) : null,
+        ),
+      ];
+    });
+
+  const list = el("ul", { class: "links" });
+  const more = el("button", { type: "button", textContent: "Show more" });
+  let shown = 0;
+  const light = (rooms) => {
+    for (const tile of document.querySelectorAll(".hall.focus .room-tile")) tile.classList.toggle("lit", rooms.includes(tile.dataset.room));
+  };
+  const add = ({ hallways, total }) => {
+    for (const hall of hallways) {
+      const rooms = hall.rooms || [];
+      const row = el(
+        "button",
+        {
+          type: "button",
+          class: "hall-link",
+          onclick: guarded(() => {
+            state.wing = wing;
+            state.room = null;
+            $("search").value = `${hall.entity_a} ${hall.entity_b}`.slice(0, 250);
+            return search($("search").value);
+          }),
+          onmouseenter: () => light(rooms),
+          onmouseleave: () => light([]),
+          onfocus: () => light(rooms),
+          onblur: () => light([]),
+        },
+        el("strong", { textContent: `${hall.entity_a} — ${hall.entity_b}` }),
+        el("span", {
+          class: "why",
+          textContent: [`together ${plural(hall.co_occurrence_count || 0, "time")}`, rooms.join(", ")].filter(Boolean).join(" · "),
+        }),
+      );
+      list.append(el("li", {}, row));
+    }
+    shown += hallways.length;
+    more.hidden = !hallways.length || shown >= total;
+  };
+  more.addEventListener(
+    "click",
+    guarded(async () => add(await tool("list_hallways", { wing, limit: HALL_PAGE, offset: shown }))),
+  );
+  add(first);
+
+  const section = (title, hint, rows, empty) => [
+    el("h3", { textContent: title }),
+    el("p", { class: "why", textContent: rows.length ? hint : empty }),
+    rows.length ? el("ul", { class: "links" }, ...rows) : null,
+  ];
+  $("detail").replaceChildren(
+    el(
+      "div",
+      { class: "wingpanel" },
+      el("h2", { class: wingClass(wing) }, el("i", { class: "dot" }), wing),
+      el(
+        "div",
+        { class: "actions" },
+        el("button", { type: "button", class: "primary", textContent: "See memories", onclick: guarded(() => browse(wing, null)) }),
+        backButton(),
+      ),
+      ...section("Tunnels", "Links from this wing to other wings.", tunnelRows, "No saved tunnels lead out of this wing."),
+      mine.length > MAX_TUNNEL_ROWS ? el("p", { class: "why", textContent: `and ${mine.length - MAX_TUNNEL_ROWS} more` }) : null,
+      ...(same.length ? section("Same room in other wings", "Rooms with one name in several wings.", same, "") : []),
+      el("h3", { textContent: "Halls" }),
+      el("p", { class: "why", textContent: first.total ? `Things that come up together inside this wing (${first.total.toLocaleString()}). Pick one to search for it.` : "No halls in this wing yet. They are built when files or sessions are mined." }),
+      list,
+      more,
+    ),
+  );
+  document.body.classList.add("reading");
+  $("detail").focus({ preventScroll: true });
+}
+
 const ROOM_TILES = 8;
 
 /**
  * The opening screen: the palace as a floor plan, each wing a hall sized by
  * how full it is. It needs only the counts, so it stays quick on a big palace.
  */
-const loadHome = async () => () => {
+const loadHome = async () => {
+  // The map still works without tunnels, so a failed read only leaves them off.
+  const records = await tool("list_tunnels").catch(() => []);
+  return () => drawPlan(readTunnels(records));
+};
+
+function drawPlan(found) {
+  tunnels = found;
   const size = (rooms) => Object.values(rooms).reduce((sum, n) => sum + n, 0);
   const wings = Object.entries(state.taxonomy)
     .map(([wing, rooms]) => [wing, rooms, size(rooms)])
@@ -348,7 +558,7 @@ const loadHome = async () => () => {
   const tile = (label, count, grow, go, className = "") => {
     const button = el(
       "button",
-      { type: "button", class: `room-tile ${className}`, onclick: guarded(go) },
+      { type: "button", class: `room-tile ${className}`, "data-room": label, onclick: guarded(go) },
       el("span", { textContent: label }),
       el("b", { textContent: count.toLocaleString() }),
     );
@@ -356,13 +566,14 @@ const loadHome = async () => () => {
     return button;
   };
   const halls = wings.map(([wing, rooms, total]) => {
+    const count = tunnels.filter(({ ends }) => ends.some((end) => end.wing === wing)).length;
     const sorted = Object.entries(rooms).sort((a, b) => b[1] - a[1]);
     // A wing with many rooms shows the fullest ones and folds the rest into one tile.
     const shown = sorted.length > ROOM_TILES + 1 ? sorted.slice(0, ROOM_TILES) : sorted;
     const rest = sorted.slice(shown.length);
     const hall = el(
       "section",
-      { class: `hall ${wingClass(wing)}` },
+      { class: `hall ${wingClass(wing)}`, "data-wing": wing },
       el(
         "button",
         { type: "button", class: "hall-name", onclick: guarded(() => browse(wing, null)) },
@@ -375,12 +586,22 @@ const loadHome = async () => () => {
         ...shown.map(([room, n]) => tile(room, n, n, () => browse(wing, room))),
         rest.length ? tile(`${rest.length} more rooms`, size(Object.fromEntries(rest)), 1, () => browse(wing, null), "more") : null,
       ),
+      el(
+        "button",
+        { type: "button", class: "hall-links", onclick: guarded(() => openWing(wing)) },
+        el("span", { textContent: "Halls and tunnels" }),
+        el("span", { textContent: count ? plural(count, "tunnel") : "" }),
+      ),
     );
     hall.style.flexGrow = String(Math.sqrt(total));
     return hall;
   });
-  $("list").replaceChildren(el("div", { class: "plan" }, ...halls));
-};
+  const plan = el("div", { class: `plan${tunnels.length ? " linked" : ""}` }, ...halls);
+  $("list").replaceChildren(plan);
+  planWatch.disconnect();
+  planWatch.observe(plan);
+  paintTunnels();
+}
 
 async function loadBrowse() {
   const args = { sort: "recent", limit: PAGE_SIZE, offset: state.offset };
@@ -529,6 +750,8 @@ function closeDetail() {
   state.dirty = false;
   document.body.classList.remove("reading");
   $("detail").replaceChildren();
+  mapFocus = null;
+  paintTunnels();
   markOpen();
 }
 
@@ -1070,6 +1293,7 @@ document.addEventListener(
       $("search").focus();
       return;
     }
+    if (event.key === "Escape" && state.view === "home") closeDetail();
     if (event.key !== "j" && event.key !== "k") return;
     const items = [...document.querySelectorAll(".item[data-id]")];
     if (!items.length) return;
