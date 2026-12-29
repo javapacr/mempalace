@@ -11,13 +11,18 @@
 <header>
   <h1>MemPalace</h1>
   <form id="search-form" role="search">
-    <input id="search" type="search" maxlength="250" placeholder="Search your memories" aria-label="Search your memories" autocomplete="off">
+    <input id="search" type="search" maxlength="250" placeholder="Search memories   ( / )" aria-label="Search your memories" autocomplete="off">
   </form>
-  <button id="graph-button" type="button">Knowledge graph</button>
-  <button id="trash-button" type="button">Trash</button>
+  <span class="keys"><kbd>j</kbd><kbd>k</kbd> to move through the list</span>
 </header>
 <p id="banner" role="status" hidden></p>
 <main>
+  <div class="rail">
+    <button id="map-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 11h9M13 4v16M13 15h7"/></svg><span>Map</span></button>
+    <button id="home-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg><span>Memories</span></button>
+    <button id="graph-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 2M7 7l4 11M17 9l-6 9"/><circle cx="7" cy="7" r="2.6"/><circle cx="17" cy="9" r="2.6"/><circle cx="11" cy="18" r="2.6"/></svg><span>Graph</span></button>
+    <button id="trash-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg><span>Trash</span></button>
+  </div>
   <nav aria-label="Wings and rooms"><div id="tree"></div></nav>
   <section id="list-pane" aria-label="Memories">
     <div class="pane-head">

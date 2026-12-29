@@ -34,6 +34,7 @@ Each D-item is one stack commit, found with `git log --grep='^Fork-Item: D<n>$' 
 | D9 | none (no remaining delta) | ci/pre-commit ruff pin 0.16.6 | c285504 | **Upstreamed** (37e1415). The stale `uv.lock` follow-up is retired: the lock at `d439d1e` pins ruff 0.16.6. | — |
 | D10 | `Fork-Item: D10` | Memory page: `mempalace ui`, served by the HTTP hub at `/ui/`, with a trash behind its deletes | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/`, `mempalace/cli/cmd_ui.py`, `tests/test_ui.py`. Hooks in upstream files: `mcp_server/http.py` (`_http_handle_get`, `do_POST`), `mcp_server/__init__.py` (import), `mcp_server/tools_write.py` (`_delete_record` calls `keep_if_requested` before the delete), `cli/{__init__,parser}.py` |
 | D11 | `Fork-Item: D11` | Look-only knowledge graph view on the memory page (needs D10) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only; reads through `mempalace_kg_timeline` and `mempalace_kg_query` |
+| D12 | `Fork-Item: D12` | Memory page layout: palace map home, three panes, wing colours, `/` `j` `k` keys (needs D10, D11) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only |
 
 ## Sync c5eaf27..d96ee6fc
 
@@ -147,6 +148,7 @@ The fork can be retired (installs switch to an upstream clone, intent D8) once e
 | inv-D7 | `XDG_CONFIG_HOME` scrub in the conftest | none |
 | inv-D10 | memory page (`mempalace ui`) | none |
 | inv-D11 | knowledge graph view on the memory page | none |
+| inv-D12 | memory page map and three-pane layout | none |
 
 Switch-over steps, once every row above is merged upstream:
 

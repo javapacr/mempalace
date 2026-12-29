@@ -215,7 +215,43 @@ function wholeId(id, metadata) {
   return meta.parent_drawer_id || meta.parent_entry_id || id;
 }
 
+/** A stable colour class per wing, so a wing looks the same everywhere. */
+function wingClass(wing) {
+  let hash = 0;
+  for (const ch of String(wing || "")) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return `w${hash % 8}`;
+}
+
+function relativeDate(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "";
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+}
+
+/** The first line of a memory reads as its title; the rest as its summary. */
+function headline(text) {
+  const clean = (text || "").trim() || "(empty)";
+  const cut = clean.search(/\n|(?<=[.!?])\s/);
+  if (cut > 0 && cut <= 90) return [clean.slice(0, cut).trim(), clean.slice(cut).trim()];
+  if (clean.length <= 70) return [clean, ""];
+  const space = clean.lastIndexOf(" ", 70);
+  const at = space > 30 ? space : 70;
+  return [`${clean.slice(0, at)}…`, `…${clean.slice(at).trim()}`];
+}
+
 // --- wings and rooms --------------------------------------------------------
+
+async function openMap() {
+  if (!(await mayLeave())) return;
+  Object.assign(state, { view: "home", wing: null, room: null, offset: 0 });
+  $("search").value = "";
+  closeDetail();
+  drawTree();
+  await loadList();
+}
 
 async function loadTree() {
   state.taxonomy = (await tool("get_taxonomy")).taxonomy || {};
@@ -227,35 +263,34 @@ function drawTree() {
     el(
       "button",
       { type: "button", class: className, "aria-current": String(current), onclick: guarded(go) },
+      el("i", { class: "dot" }),
       el("span", { textContent: label }),
       count === null ? null : el("span", { class: "count", textContent: count.toLocaleString() }),
     );
   const browsing = state.view === "browse";
   const wings = Object.entries(state.taxonomy).sort(([a], [b]) => a.localeCompare(b));
   const rows = [
-    row("All memories", null, browsing && !state.wing, "wing", () => browse(null, null)),
+    row("Everything", null, browsing && !state.wing, "wing all", () => browse(null, null)),
+    el("p", { class: "label", textContent: "Wings" }),
   ];
   for (const [wing, rooms] of wings) {
     const total = Object.values(rooms).reduce((sum, n) => sum + n, 0);
     const here = state.wing === wing;
-    rows.push(row(wing, total, browsing && here && !state.room, "wing", () => browse(wing, null)));
+    rows.push(row(wing, total, browsing && here && !state.room, `wing ${wingClass(wing)}`, () => browse(wing, null)));
     if (!here) continue;
     for (const [room, n] of Object.entries(rooms).sort(([a], [b]) => a.localeCompare(b))) {
-      rows.push(
-        row(room, n, browsing && state.room === room, "room", () => browse(wing, room)),
-      );
+      rows.push(row(room, n, browsing && state.room === room, "room", () => browse(wing, room)));
     }
   }
-  if (wings.length) {
-    rows.push(
-      el("p", { class: "note", textContent: "Counts are stored pieces. A long memory is kept in several." }),
-    );
-  }
+  if (wings.length) rows.push(el("p", { class: "note", textContent: "Counts are stored pieces." }));
   $("tree").replaceChildren(...rows);
   const options = (names) => names.map((value) => el("option", { value }));
   $("wing-names").replaceChildren(...options(wings.map(([wing]) => wing)));
   const rooms = new Set(wings.flatMap(([, r]) => Object.keys(r)));
   $("room-names").replaceChildren(...options([...rooms].sort()));
+  for (const [id, view] of [["map-button", ["home"]], ["home-button", ["browse", "search"]], ["graph-button", ["graph"]], ["trash-button", ["trash"]]]) {
+    $(id).setAttribute("aria-current", String(view.includes(state.view)));
+  }
 }
 
 // --- the list ---------------------------------------------------------------
@@ -274,6 +309,7 @@ async function loadList() {
   state.selected.clear();
   drawBulk();
   $("entity-form").hidden = state.view !== "graph";
+  document.body.classList.toggle("on-map", state.view === "home");
   $("prev").textContent = state.view === "graph" ? "Previous" : "Newer";
   $("next").textContent = state.view === "graph" ? "Next" : "Older";
   $("pager").hidden = true;
@@ -292,17 +328,58 @@ async function loadList() {
   }
 }
 
+const ROOM_TILES = 8;
+
+/**
+ * The opening screen: the palace as a floor plan, each wing a hall sized by
+ * how full it is. It needs only the counts, so it stays quick on a big palace.
+ */
 const loadHome = async () => () => {
-  $("list-title").textContent = "Memories";
-  const empty = !Object.keys(state.taxonomy).length;
-  $("list").replaceChildren(
-    el("p", {
-      class: "empty",
-      textContent: empty
-        ? "This palace has no memories yet."
-        : "Choose a wing on the left, or search for something.",
-    }),
-  );
+  const size = (rooms) => Object.values(rooms).reduce((sum, n) => sum + n, 0);
+  const wings = Object.entries(state.taxonomy)
+    .map(([wing, rooms]) => [wing, rooms, size(rooms)])
+    .sort((a, b) => b[2] - a[2]);
+  $("list-title").textContent = "Your palace";
+  $("list-count").textContent = wings.length ? `${wings.length} ${wings.length === 1 ? "wing" : "wings"}` : "";
+  if (!wings.length) {
+    $("list").replaceChildren(el("p", { class: "empty", textContent: "This palace has no memories yet." }));
+    return;
+  }
+  const tile = (label, count, grow, go, className = "") => {
+    const button = el(
+      "button",
+      { type: "button", class: `room-tile ${className}`, onclick: guarded(go) },
+      el("span", { textContent: label }),
+      el("b", { textContent: count.toLocaleString() }),
+    );
+    button.style.flexGrow = String(Math.sqrt(grow));
+    return button;
+  };
+  const halls = wings.map(([wing, rooms, total]) => {
+    const sorted = Object.entries(rooms).sort((a, b) => b[1] - a[1]);
+    // A wing with many rooms shows the fullest ones and folds the rest into one tile.
+    const shown = sorted.length > ROOM_TILES + 1 ? sorted.slice(0, ROOM_TILES) : sorted;
+    const rest = sorted.slice(shown.length);
+    const hall = el(
+      "section",
+      { class: `hall ${wingClass(wing)}` },
+      el(
+        "button",
+        { type: "button", class: "hall-name", onclick: guarded(() => browse(wing, null)) },
+        el("strong", { textContent: wing }),
+        el("span", { textContent: `${total.toLocaleString()} pieces` }),
+      ),
+      el(
+        "div",
+        { class: "rooms" },
+        ...shown.map(([room, n]) => tile(room, n, n, () => browse(wing, room))),
+        rest.length ? tile(`${rest.length} more rooms`, size(Object.fromEntries(rest)), 1, () => browse(wing, null), "more") : null,
+      ),
+    );
+    hall.style.flexGrow = String(Math.sqrt(total));
+    return hall;
+  });
+  $("list").replaceChildren(el("div", { class: "plan" }, ...halls));
 };
 
 async function loadBrowse() {
@@ -411,15 +488,20 @@ function drawRows(rows, emptyText, selectable) {
           }),
         );
       }
+      const [title, rest] = headline(row.text);
       item.append(
         el(
           "button",
           { type: "button", onclick: guarded(() => openDrawer(row.id)) },
-          el("span", { class: "preview", textContent: (row.text || "").trim() || "(empty)" }),
-          el("span", {
-            class: "where",
-            textContent: [`${row.wing} / ${row.room}`, formatDate(row.date)].filter(Boolean).join(" · "),
-          }),
+          el("span", { class: "title", textContent: title }),
+          el("time", { textContent: relativeDate(row.date) }),
+          el("span", { class: "preview", textContent: rest }),
+          el(
+            "span",
+            { class: `where ${wingClass(row.wing)}` },
+            el("i", { class: "dot" }),
+            `${row.wing} / ${row.room}`,
+          ),
         ),
       );
       return item;
@@ -506,9 +588,19 @@ function drawDetail() {
   );
   history.addEventListener("toggle", guarded(() => history.open && loadHistory(history.lastChild)));
   $("detail").replaceChildren(
-    el("h2", { textContent: `${drawer.wing} / ${drawer.room}` }),
-    actions,
-    el("p", { class: "text", textContent: drawer.content }),
+    el(
+      "div",
+      { class: "toolbar" },
+      el("h2", { class: wingClass(drawer.wing) }, el("i", { class: "dot" }), `${drawer.wing} / ${drawer.room}`),
+      actions,
+    ),
+    el(
+      "div",
+      { class: "doc" },
+      el("p", { class: "text", textContent: drawer.content }),
+      el(
+        "aside",
+        {},
     el(
       "details",
       { open: true },
@@ -523,6 +615,8 @@ function drawDetail() {
         : null,
     ),
     history,
+      ),
+    ),
   );
 }
 
@@ -960,6 +1054,31 @@ $("search-form").addEventListener(
   }),
 );
 $("trash-button").addEventListener("click", guarded(openTrash));
+$("home-button").addEventListener("click", guarded(() => browse(null, null)));
+$("map-button").addEventListener("click", guarded(openMap));
+// Keys work only when nothing is being typed and no dialog is up.
+document.addEventListener(
+  "keydown",
+  guarded(async (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || $("dialog").open) return;
+    if (event.target.matches("input, textarea")) {
+      if (event.key === "Escape") event.target.blur();
+      return;
+    }
+    if (event.key === "/") {
+      event.preventDefault();
+      $("search").focus();
+      return;
+    }
+    if (event.key !== "j" && event.key !== "k") return;
+    const items = [...document.querySelectorAll(".item[data-id]")];
+    if (!items.length) return;
+    const at = items.findIndex((item) => item.classList.contains("open"));
+    const next = items[Math.min(items.length - 1, Math.max(0, at + (event.key === "j" ? 1 : -1)))];
+    next.scrollIntoView({ block: "nearest" });
+    await openDrawer(next.dataset.id);
+  }),
+);
 $("graph-button").addEventListener("click", guarded(() => openGraph()));
 $("entity-form").addEventListener(
   "submit",

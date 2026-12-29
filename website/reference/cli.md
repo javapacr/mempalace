@@ -256,6 +256,9 @@ mempalace ui --no-browser   # print the one-time link instead of opening it
 mempalace ui --port 9000    # port for a server it starts (default: 8765)
 ```
 
+It opens on a map of your palace, with each wing drawn as a hall and its rooms
+as tiles. In the list, `/` jumps to search and `j` / `k` move between memories.
+
 The page is part of the HTTP server (`mempalace serve`) at `/ui/`. If that
 server is already running for this palace, `mempalace ui` opens the page on it.
 Otherwise it starts one on this machine only and stops it on Ctrl-C.
