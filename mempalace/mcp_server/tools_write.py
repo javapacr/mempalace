@@ -1447,6 +1447,31 @@ def _estimate_locus_total(wing: str = None, room: str = None) -> int | None:
     return int(total_all or 0)
 
 
+def _count_in_backend(col, where) -> int | None:
+    """``where``'s row count from a backend that can count it without reading."""
+    count = getattr(col, "count_matching", None)
+    if count is None:
+        return None
+    try:
+        total = count(where)
+    except Exception:
+        logger.debug("Backend count failed; listing by full scan", exc_info=True)
+        return None
+    return total if isinstance(total, int) else None
+
+
+def _listed_id(doc_id: str, meta: dict) -> str | None:
+    """The id a page read straight from storage lists a row under, if at all.
+
+    A drawer stored in chunks is one entry, listed by its first chunk. Chroma
+    pages keep their rows as they are.
+    """
+    parent_id = None if _is_chroma_backend() else _logical_parent_id(meta)
+    if not parent_id:
+        return doc_id
+    return parent_id if _chunk_index(meta) == 0 else None
+
+
 def tool_list_drawers(
     wing: str = None,
     room: str = None,
@@ -1572,6 +1597,8 @@ def tool_list_drawers(
         # metadata rows in Python under the hub lock.
         if since_dt is None and before_dt is None and (sort_order == "recent" or include_content):
             est_total = _estimate_locus_total(wing=wing, room=room)
+            if est_total is None:
+                est_total = _count_in_backend(col, where)
             if est_total is not None and est_total > _LARGE_LIST_LOCUS_THRESHOLD:
                 try:
                     if sort_order == "recent" and hasattr(col, "get_recent"):
@@ -1590,6 +1617,9 @@ def tool_list_drawers(
                     for i, doc_id in enumerate(r_ids):
                         meta = _safe_meta(r_metas[i] if i < len(r_metas) else None)
                         if is_bookkeeping(meta, doc_id):
+                            continue
+                        doc_id = _listed_id(doc_id, meta)
+                        if doc_id is None:
                             continue
                         doc = (r_docs[i] if i < len(r_docs) else "") or ""
                         pub_meta = _response_safe_meta(meta)

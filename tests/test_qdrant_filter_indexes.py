@@ -69,7 +69,9 @@ from mempalace.backends.qdrant import (  # noqa: E402
 SOURCE_INDEX_FIELD = f"{qdrant_mod._PAYLOAD_METADATA}.source_file"
 WING_INDEX_FIELD = f"{qdrant_mod._PAYLOAD_METADATA}.wing"
 ROOM_INDEX_FIELD = f"{qdrant_mod._PAYLOAD_METADATA}.room"
+FILED_AT_INDEX_FIELD = f"{qdrant_mod._PAYLOAD_METADATA}.filed_at"
 ALL_INDEX_FIELDS = [field for field, _ in qdrant_mod._FILTER_INDEX_FIELDS]
+INDEX_SCHEMAS = dict(qdrant_mod._FILTER_INDEX_FIELDS)
 
 
 def _make_qdrant_collection(scroll_pages, marker_exists=True):
@@ -144,7 +146,7 @@ class TestFilterIndexOncePerCollection:
 
     def test_wing_room_indexes_adopted_alongside_source_file(self):
         """Adoption covers every _FILTER_INDEX_FIELDS entry (source_file,
-        wing, room -- all keyword): absent server-side, all created on the
+        wing, room as keyword, filed_at as datetime): absent server-side, all created on the
         first open, none re-created after."""
         page = ([_fake_point("d0")], None)
         col, client = _make_qdrant_collection([page])
@@ -153,7 +155,7 @@ class TestFilterIndexOncePerCollection:
         col.get_all_metadata()
 
         assert _index_creates(client) == [
-            (col._remote_collection, field, "keyword") for field in ALL_INDEX_FIELDS
+            (col._remote_collection, field, INDEX_SCHEMAS[field]) for field in ALL_INDEX_FIELDS
         ]
 
 
@@ -205,7 +207,7 @@ class TestNewCollectionIndexesAtBirth:
         created = _index_creates(client)
         assert (col._remote_collection, "document", "text") in created
         for field in ALL_INDEX_FIELDS:
-            assert (col._remote_collection, field, "keyword") in created
+            assert (col._remote_collection, field, INDEX_SCHEMAS[field]) in created
 
 
 class TestRealCollectionInfoEnvelope:
@@ -361,7 +363,7 @@ class TestCreatePayloadIndexRequestShape:
 class TestAdoptionVsCreationWait:
     def test_adoption_passes_wait_false_creation_blocks(self):
         """Adoption on a pre-existing collection never blocks; creation of a
-        new collection keeps upstream's blocking calls, each keyword index
+        new collection keeps upstream's blocking calls, each filter index
         created exactly once."""
         page = ([_fake_point("d0")], None)
         col, client = _make_qdrant_collection([page])
@@ -380,15 +382,17 @@ class TestAdoptionVsCreationWait:
 
         creation_calls = client.create_payload_index.call_args_list
         assert all("wait" not in call.kwargs for call in creation_calls)
-        keyword_creates = [call.args[1] for call in creation_calls if call.args[2] == "keyword"]
-        assert sorted(keyword_creates) == sorted(ALL_INDEX_FIELDS)
-        assert len(keyword_creates) == len(set(keyword_creates))
+        filter_creates = [call.args[1] for call in creation_calls if call.args[2] != "text"]
+        assert sorted(filter_creates) == sorted(ALL_INDEX_FIELDS)
 
 
 class TestFilterIndexFields:
     def test_filter_index_fields_follow_keyword_payload_fields(self):
         """The adopted indexes are exactly the ones a new collection gets."""
-        assert qdrant_mod._FILTER_INDEX_FIELDS == tuple(
-            (f"{qdrant_mod._PAYLOAD_METADATA}.{field}", "keyword")
-            for field in qdrant_mod._KEYWORD_PAYLOAD_FIELDS
+        assert qdrant_mod._FILTER_INDEX_FIELDS == (
+            *(
+                (f"{qdrant_mod._PAYLOAD_METADATA}.{field}", "keyword")
+                for field in qdrant_mod._KEYWORD_PAYLOAD_FIELDS
+            ),
+            (FILED_AT_INDEX_FIELD, "datetime"),
         )

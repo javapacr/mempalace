@@ -617,6 +617,16 @@ with mine_palace_lock(sys.argv[1]):
         assert result["total"] == 4
         assert all(d["content_preview"] for d in result["drawers"])
 
+    def test_a_chunked_drawer_is_listed_once_by_its_parent(self, monkeypatch):
+        from mempalace import mcp_server
+
+        monkeypatch.setattr(mcp_server, "_is_chroma_backend", lambda: False)
+        first = {"parent_drawer_id": "d", "chunk_index": 0}
+
+        assert mcp_server._listed_id("d_0", first) == "d"
+        assert mcp_server._listed_id("d_1", {**first, "chunk_index": 1}) is None
+        assert mcp_server._listed_id("plain", {}) == "plain"
+
     def test_list_drawers_scan_filters_in_sql_and_skips_documents(
         self, monkeypatch, config, palace_path, collection, kg
     ):

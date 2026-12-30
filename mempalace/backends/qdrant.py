@@ -15,6 +15,7 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, Optional
 from urllib import error as urlerror, parse as urlparse, request as urlrequest
@@ -23,7 +24,7 @@ from .. import _net
 from ..lexical import bm25_scores, tokenize
 from ..secret_env import read_secret_env
 from ..stored_text import decode_record, decode_value, encode_filter, prepare_stored_write
-from ..timeutil import utc_now_iso as _utcnow
+from ..timeutil import parse_timestamp, recency_key, utc_now_iso as _utcnow
 from ..version import __version__
 from ._filters import matches_where, matches_where_document, validate_where
 from ._numpy import np
@@ -50,6 +51,7 @@ from .base import (
     QueryResult,
     UnsupportedCapabilityError,
     _IncludeSpec,
+    recency_sort_key,
     validate_write_batch,
 )
 
@@ -72,9 +74,15 @@ _VECTOR_ID_BATCH = 1024
 # Field paths mirror _condition()'s f"{_PAYLOAD_METADATA}.{field}" keys.
 # Derived from _KEYWORD_PAYLOAD_FIELDS (the indexes created with a new
 # collection) so adoption on pre-existing collections can never drift from it.
-_FILTER_INDEX_FIELDS: tuple[tuple[str, str], ...] = tuple(
-    (f"{_PAYLOAD_METADATA}.{field}", "keyword") for field in _KEYWORD_PAYLOAD_FIELDS
+# ``filed_at`` is indexed as a datetime so ``get_recent`` can have Qdrant order
+# the newest drawers itself instead of reading every drawer of a wing.
+_RECENCY_FIELD = "filed_at"
+_FILTER_INDEX_FIELDS: tuple[tuple[str, str], ...] = (
+    *((f"{_PAYLOAD_METADATA}.{field}", "keyword") for field in _KEYWORD_PAYLOAD_FIELDS),
+    (f"{_PAYLOAD_METADATA}.{_RECENCY_FIELD}", "datetime"),
 )
+# A timestamp that names its own offset; anything else is naive local time.
+_ZONED_RE = re.compile(r"T.*(?:[Zz]|[+-]\d\d:?\d\d)$")
 _POINT_NAMESPACE = uuid.UUID("c06c3fc7-5c14-4dc4-84c2-24a5f72d8dc1")
 # Page size for Qdrant's /points/scroll cursor. 4096 (up from the original
 # 256) cuts REST round-trips ~16x for any full-collection walk.
@@ -374,6 +382,40 @@ class _QdrantRESTClient:
         )
         result = response.get("result") or {}
         return list(result.get("points") or []), result.get("next_page_offset")
+
+    def ordered_points(
+        self, collection: str, *, key: str, limit: int, qdrant_filter: Optional[dict] = None
+    ) -> list[dict]:
+        """The ``limit`` points with the latest ``key``, carrying only id and ``key``.
+
+        Needs a datetime payload index on ``key``; points without a value
+        there are left out.
+        """
+        body: dict[str, Any] = {
+            "limit": int(limit),
+            "order_by": {"key": key, "direction": "desc"},
+            "with_payload": {"include": [_PAYLOAD_ID, key]},
+            "with_vector": False,
+        }
+        if qdrant_filter:
+            body["filter"] = qdrant_filter
+        response = self.request(
+            "POST",
+            f"/collections/{urlparse.quote(collection, safe='')}/points/scroll",
+            body=body,
+        )
+        return list((response.get("result") or {}).get("points") or [])
+
+    def count_filtered(self, collection: str, qdrant_filter: Optional[dict] = None) -> int:
+        body: dict[str, Any] = {"exact": True}
+        if qdrant_filter:
+            body["filter"] = qdrant_filter
+        response = self.request(
+            "POST",
+            f"/collections/{urlparse.quote(collection, safe='')}/points/count",
+            body=body,
+        )
+        return int((response.get("result") or {}).get("count") or 0)
 
     def delete_points(
         self,
@@ -706,6 +748,11 @@ class QdrantCollection(BaseCollection):
                         f"{_PAYLOAD_METADATA}.{field}",
                         "keyword",
                     )
+                self._client.create_payload_index(
+                    self._remote_collection,
+                    f"{_PAYLOAD_METADATA}.{_RECENCY_FIELD}",
+                    "datetime",
+                )
                 self._known_dimension = dimension
                 return
             remote_dim = self._remote_dimension()
@@ -1266,6 +1313,100 @@ class QdrantCollection(BaseCollection):
             return 0
         return self._client.count_points(self._remote_collection)
 
+    def count_matching(self, where: Optional[dict] = None) -> Optional[int]:
+        """Rows matching ``where``, counted by Qdrant, or ``None`` if it cannot."""
+        validate_where(where)
+        q_filter = _qdrant_filter(where)
+        if _requires_local_filter(where) or (where and q_filter is None):
+            return None
+        self._ensure_open()
+        if not self._remote_exists():
+            return None
+        return self._client.count_filtered(self._remote_collection, q_filter)
+
+    def get_recent(self, *, limit, where=None, order_field=_RECENCY_FIELD, include=None):
+        """Newest ``limit`` records by the instant in ``order_field``.
+
+        Qdrant orders ``filed_at`` through its datetime index. A filter it
+        cannot evaluate, another ``order_field``, a missing index, or fewer
+        dated records than ``limit`` reads every matching record instead.
+        """
+        if limit <= 0:
+            return GetResult.empty()
+        validate_where(where)
+        spec = _IncludeSpec.resolve(include, default_distances=False)
+        ids = self._ordered_ids(limit, where) if order_field == _RECENCY_FIELD else None
+        if ids is None:
+            rows = self._rows(where=where)
+            rows.sort(key=lambda row: recency_sort_key(row["metadata"], order_field), reverse=True)
+            rows = rows[:limit]
+        elif spec.documents or spec.metadatas:
+            found = {row["id"]: row for row in self._rows(ids=ids, where=where)}
+            rows = [found[doc_id] for doc_id in ids if doc_id in found]
+        else:
+            rows = [{"id": doc_id, "document": "", "metadata": {}} for doc_id in ids]
+        return GetResult(
+            ids=[row["id"] for row in rows],
+            documents=[row["document"] for row in rows] if spec.documents else [],
+            metadatas=[row["metadata"] for row in rows] if spec.metadatas else [],
+        )
+
+    def _ordered_ids(self, limit: int, where: Optional[dict]) -> Optional[list[str]]:
+        """Ids of the newest ``limit`` records, or ``None`` to read them all."""
+        q_filter = _qdrant_filter(where)
+        if _requires_local_filter(where) or (where and q_filter is None):
+            return None
+        self._ensure_open()
+        if not self._remote_exists():
+            return None
+        key = f"{_PAYLOAD_METADATA}.{_RECENCY_FIELD}"
+
+        def read(count, extra=None):
+            points = self._client.ordered_points(
+                self._remote_collection,
+                key=key,
+                limit=count,
+                qdrant_filter=_combine_filters(q_filter, extra),
+            )
+            return [
+                (
+                    str((p.get("payload") or {}).get(_PAYLOAD_ID) or p.get("id") or ""),
+                    ((p.get("payload") or {}).get(_PAYLOAD_METADATA) or {}).get(_RECENCY_FIELD),
+                )
+                for p in points
+            ]
+
+        try:
+            newest = read(limit)
+            if len(newest) < limit:
+                return None
+            # Qdrant reads a naive local time as UTC. East of Greenwich that only
+            # ranks it too high, so it shows up here; west of it, one can hide
+            # below the cut. Either way, widen to a day past the oldest and
+            # let the instants decide. Otherwise just take in the ties.
+            oldest = parse_timestamp(newest[-1][1])
+            if oldest is None:
+                return None
+            naive = any(not _ZONED_RE.search(str(value)) for _, value in newest)
+            west = datetime.now().astimezone().utcoffset() < timedelta(0)
+            if naive or west:
+                bound = {"gte": (oldest - timedelta(days=1)).isoformat()}
+            else:
+                bound = {"gte": newest[-1][1], "lte": newest[-1][1]}
+            extra = {"must": [{"key": key, "range": bound}]}
+            count = self._client.count_filtered(
+                self._remote_collection, _combine_filters(q_filter, extra)
+            )
+            found = dict(newest)
+            found.update(read(max(count, 1), extra))
+        except _QdrantHTTPError as exc:
+            # No datetime index (yet): Qdrant refuses to order without one.
+            logger.debug("qdrant: cannot order by %s: %s", key, exc)
+            return None
+        ranked = sorted(found.items())
+        ranked.sort(key=lambda item: recency_key(item[1]), reverse=True)
+        return [doc_id for doc_id, _ in ranked[:limit]]
+
     def lexical_search(self, *, query: str, n_results: int = 10, where: Optional[dict] = None):
         validate_where(where)
         q_filter = None if _requires_local_filter(where) else _qdrant_filter(where)
@@ -1328,6 +1469,7 @@ class QdrantBackend(RemoteMarkerMixin, BaseBackend):
             "supports_metadata_filters",
             "supports_lexical_search",
             "supports_metadata_facets",
+            "supports_recency_order",
             "supports_namespace_isolation",
             "server_mode",
         }
