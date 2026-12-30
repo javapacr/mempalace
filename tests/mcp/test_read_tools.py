@@ -593,6 +593,30 @@ with mine_palace_lock(sys.argv[1]):
         assert result["drawers"][0]["drawer_id"] == "keep"
         assert "keep me" in result["drawers"][0]["content_preview"]
 
+    def test_list_drawers_reads_one_page_of_a_large_locus(
+        self, monkeypatch, config, palace_path, seeded_collection, kg
+    ):
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        def _boom(*_a, **_k):
+            raise AssertionError("a large locus was listed by reading every row")
+
+        # Opened as Chroma, then listed as a backend with no sqlite snapshot.
+        col = mcp_server._get_collection()
+        monkeypatch.setattr(mcp_server, "_get_collection", lambda *_a, **_k: col)
+        monkeypatch.setattr(mcp_server, "_is_chroma_backend", lambda: False)
+        monkeypatch.setattr(mcp_server, "_estimate_locus_total", lambda **_k: 4)
+        monkeypatch.setattr(mcp_server, "_LARGE_LIST_LOCUS_THRESHOLD", 1)
+        monkeypatch.setattr(mcp_server, "_fetch_drawer_rows", _boom)
+
+        result = mcp_server.tool_list_drawers(sort="recent", limit=2)
+
+        assert result["fast_path"] is True
+        assert result["count"] == 2
+        assert result["total"] == 4
+        assert all(d["content_preview"] for d in result["drawers"])
+
     def test_list_drawers_scan_filters_in_sql_and_skips_documents(
         self, monkeypatch, config, palace_path, collection, kg
     ):

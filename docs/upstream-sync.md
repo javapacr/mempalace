@@ -38,6 +38,7 @@ Each D-item is one stack commit, found with `git log --grep='^Fork-Item: D<n>$' 
 | D13 | `Fork-Item: D13` | Tunnels and halls on the memory page's map (needs D12) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only; reads through `mempalace_list_tunnels` and `mempalace_list_hallways` |
 | D14 | `Fork-Item: D14` | Network view on the memory page: wings, tunnels and facts together (needs D13) | none | **Fork-only**, added after the sync to d96ee6fc. | `mempalace/ui/static/` only; reads through `mempalace_list_tunnels` and `mempalace_kg_timeline` |
 | D15 | `Fork-Item: D15` | Convo miner masks API keys and tokens before chunking (on by default; `convo.mask_secrets` / `MEMPALACE_CONVO_MASK_SECRETS`) | — | **Fork-only**, added after the d96ee6fc sync. | `mempalace/secret_mask.py`, `mempalace/{config,convo_miner}.py`, `tests/{test_secret_mask,test_hub_search_settings}.py` |
+| D16 | `Fork-Item: D16` | Fix: the one-page read for large wings in `list_drawers` called a helper that does not exist and fell back to a full scan | none | Upstream breakage; candidate for an upstream PR. Added after the sync to d96ee6fc. | `mcp_server/tools_write.py` (`tool_list_drawers`) |
 
 ## Sync c5eaf27..d96ee6fc
 
@@ -155,6 +156,7 @@ The fork can be retired (installs switch to an upstream clone, intent D8) once e
 | inv-D13 | tunnels and halls on the memory page map | none |
 | inv-D14 | network view of the palace on the memory page | none |
 | inv-D15 | secret masking in the convo miner | none |
+| inv-D16 | large-wing page read in `list_drawers` | none |
 
 Switch-over steps, once every row above is merged upstream:
 

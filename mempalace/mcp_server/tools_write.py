@@ -1592,7 +1592,7 @@ def tool_list_drawers(
                         if is_bookkeeping(meta, doc_id):
                             continue
                         doc = (r_docs[i] if i < len(r_docs) else "") or ""
-                        pub_meta = _public_drawer_metadata(meta)
+                        pub_meta = _response_safe_meta(meta)
                         chunk_count = int(meta.get("chunk_count") or meta.get("total_chunks") or 1)
                         item = {
                             "drawer_id": doc_id,
